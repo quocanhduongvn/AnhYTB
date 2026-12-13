@@ -1,0 +1,25 @@
+# Gradle & Android Build
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Local & IDE configs
+local.properties
+.idea/
+*.iml
+.vscode/
+
+# Signing keys & build outputs (KEEP PRIVATE!)
+*.jks
+*.keystore
+*.apk
+*.aab
+!releases/AnhYTB-v2.3.1.apk
+
+# OS files
+.DS_Store
+Thumbs.db

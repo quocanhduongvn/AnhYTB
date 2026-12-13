@@ -1,0 +1,1000 @@
+package com.ytbmod.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.ytbmod.app.YtbModApp
+import com.ytbmod.app.data.CommentsPage
+import com.ytbmod.app.data.DownloadTaskState
+import com.ytbmod.app.data.HeadsetMode
+import com.ytbmod.app.data.OfflineMediaItem
+import com.ytbmod.app.data.SavedPlaylist
+import com.ytbmod.app.data.SponsorSegment
+import com.ytbmod.app.data.SubscribedChannel
+import com.ytbmod.app.data.SubtitleOption
+import com.ytbmod.app.data.UserSettings
+import com.ytbmod.app.data.VideoDetails
+import com.ytbmod.app.data.VideoItem
+import com.ytbmod.app.data.VideoStreamOption
+import com.ytbmod.app.data.YouTubeRepository
+import com.ytbmod.app.player.HeadsetEventBus
+import com.ytbmod.app.player.HeadsetEventLog
+import com.ytbmod.app.player.PlaybackEventBus
+import com.ytbmod.app.player.PlaybackManager
+import com.ytbmod.app.player.PlaybackUiState
+import com.ytbmod.app.player.RemoteKeyBus
+import com.ytbmod.app.player.RemoteLearnTarget
+import com.ytbmod.app.player.RemoteMatchedAction
+import com.ytbmod.app.player.SleepTimerState
+import java.io.File
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+enum class MainTab(val label: String) {
+    HOME("Trang chủ"),
+    SUBSCRIPTIONS("Đăng ký"),
+    LIBRARY("Thư viện"),
+    SETTINGS("Tai nghe")
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as YtbModApp
+    private val ytRepo = app.youTubeRepository
+    private val localRepo = app.localLibraryRepository
+    private val downloadManager = app.offlineDownloadManager
+    val playbackManager = PlaybackManager(application)
+
+    val settings: StateFlow<UserSettings> = localRepo.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UserSettings())
+
+    val watchHistory: StateFlow<List<VideoItem>> = localRepo.watchHistoryFlow
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val searchHistory: StateFlow<List<String>> = localRepo.searchHistoryFlow
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val subscriptions: StateFlow<List<SubscribedChannel>> = localRepo.subscriptionsFlow
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val playlists: StateFlow<List<SavedPlaylist>> = localRepo.playlistsFlow
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val videoProgressMap: StateFlow<Map<String, Long>> = localRepo.videoProgressFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val offlineItems: StateFlow<List<OfflineMediaItem>> = localRepo.offlineItemsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeDownloads: StateFlow<Map<String, DownloadTaskState>> = downloadManager.activeDownloads
+
+    val playbackState: StateFlow<PlaybackUiState> = playbackManager.state
+    val sleepTimerState: StateFlow<SleepTimerState> = PlaybackEventBus.sleepTimerState
+    val sponsorSegments: StateFlow<List<SponsorSegment>> = PlaybackEventBus.sponsorSegments
+    val headsetLogs: StateFlow<List<HeadsetEventLog>> = HeadsetEventBus.logs
+    val seekToast: StateFlow<Pair<Long, String>?> = HeadsetEventBus.lastSeekToast
+    val remoteLearningTarget: StateFlow<RemoteLearnTarget> = RemoteKeyBus.learningTarget
+    val remoteLastSignal: StateFlow<String> = RemoteKeyBus.lastSignalInfo
+
+    // Hàng đợi phát (Queue)
+    private val _playQueue = MutableStateFlow<List<VideoItem>>(emptyList())
+    val playQueue: StateFlow<List<VideoItem>> = _playQueue.asStateFlow()
+
+    private val _selectedTab = MutableStateFlow(MainTab.HOME)
+    val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
+
+    private val _selectedCategory = MutableStateFlow("Thịnh hành")
+    val selectedCategory: StateFlow<String> = _selectedCategory.asStateFlow()
+
+    private val _feedVideos = MutableStateFlow<List<VideoItem>>(emptyList())
+    val feedVideos: StateFlow<List<VideoItem>> = _feedVideos.asStateFlow()
+
+    private val _isLoadingFeed = MutableStateFlow(false)
+    val isLoadingFeed: StateFlow<Boolean> = _isLoadingFeed.asStateFlow()
+
+    private val _feedError = MutableStateFlow<String?>(null)
+    val feedError: StateFlow<String?> = _feedError.asStateFlow()
+
+    // Search
+    private val _isSearchActive = MutableStateFlow(false)
+    val isSearchActive: StateFlow<Boolean> = _isSearchActive.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchSuggestions = MutableStateFlow<List<String>>(emptyList())
+    val searchSuggestions: StateFlow<List<String>> = _searchSuggestions.asStateFlow()
+
+    private val _searchResults = MutableStateFlow<List<VideoItem>>(emptyList())
+    val searchResults: StateFlow<List<VideoItem>> = _searchResults.asStateFlow()
+
+    private val _isSearching = MutableStateFlow(false)
+    val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
+
+    private val _hasSubmittedSearch = MutableStateFlow(false)
+    val hasSubmittedSearch: StateFlow<Boolean> = _hasSubmittedSearch.asStateFlow()
+
+    // Player & Details
+    private val _isPlayerExpanded = MutableStateFlow(false)
+    val isPlayerExpanded: StateFlow<Boolean> = _isPlayerExpanded.asStateFlow()
+
+    private val _isFullscreen = MutableStateFlow(false)
+    val isFullscreen: StateFlow<Boolean> = _isFullscreen.asStateFlow()
+
+    private val _isLoadingVideo = MutableStateFlow(false)
+    val isLoadingVideo: StateFlow<Boolean> = _isLoadingVideo.asStateFlow()
+
+    private val _videoError = MutableStateFlow<String?>(null)
+    val videoError: StateFlow<String?> = _videoError.asStateFlow()
+
+    private val _commentsPage = MutableStateFlow<CommentsPage?>(null)
+    val commentsPage: StateFlow<CommentsPage?> = _commentsPage.asStateFlow()
+
+    private val _isLoadingComments = MutableStateFlow(false)
+    val isLoadingComments: StateFlow<Boolean> = _isLoadingComments.asStateFlow()
+
+    // Subscription feed
+    private val _subscriptionVideos = MutableStateFlow<List<VideoItem>>(emptyList())
+    val subscriptionVideos: StateFlow<List<VideoItem>> = _subscriptionVideos.asStateFlow()
+
+    private val _isLoadingSubFeed = MutableStateFlow(false)
+    val isLoadingSubFeed: StateFlow<Boolean> = _isLoadingSubFeed.asStateFlow()
+
+    // Snackbar message
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    private var suggestionJob: Job? = null
+    private var loadVideoJob: Job? = null
+    private var prefetchJob: Job? = null
+
+    private val _mediaCacheMb = MutableStateFlow(0f)
+    val mediaCacheMb: StateFlow<Float> = _mediaCacheMb.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            runCatching { playbackManager.connect() }
+        }
+        viewModelScope.launch {
+            PlaybackEventBus.trackEnded.collect {
+                handleTrackEnded()
+            }
+        }
+        refreshCacheSize()
+        loadHomeCategory("Thịnh hành")
+    }
+
+    private fun handleTrackEnded() {
+        val queue = _playQueue.value
+        if (queue.isNotEmpty()) {
+            val next = queue.first()
+            _playQueue.value = queue.drop(1)
+            openVideoOrOffline(next.url)
+            return
+        }
+        if (settings.value.autoPlayNext) {
+            val current = playbackState.value.currentVideo ?: return
+            if (current.isOffline) {
+                val allOffline = offlineItems.value
+                val idx = allOffline.indexOfFirst { it.videoId == current.videoId }
+                val nextOffline = if (idx >= 0 && idx + 1 < allOffline.size) allOffline[idx + 1] else null
+                if (nextOffline != null) {
+                    openOfflineItem(nextOffline)
+                }
+            } else {
+                val nextRelated = current.relatedVideos.firstOrNull { it.url != current.url }
+                if (nextRelated != null) {
+                    openVideo(nextRelated.url)
+                }
+            }
+        }
+    }
+
+    private fun openVideoOrOffline(urlOrFilePath: String) {
+        val offlineMatch = offlineItems.value.firstOrNull {
+            it.url == urlOrFilePath || it.filePath == urlOrFilePath
+        }
+        if (offlineMatch != null && File(offlineMatch.filePath).exists()) {
+            openOfflineItem(offlineMatch)
+        } else {
+            openVideo(urlOrFilePath)
+        }
+    }
+
+    fun selectTab(tab: MainTab) {
+        _selectedTab.value = tab
+        if (tab == MainTab.SUBSCRIPTIONS && _subscriptionVideos.value.isEmpty()) {
+            refreshSubscriptionsFeed()
+        }
+    }
+
+    fun loadHomeCategory(category: String) {
+        _selectedCategory.value = category
+        viewModelScope.launch {
+            _isLoadingFeed.value = true
+            _feedError.value = null
+            val result = if (category == "Thịnh hành") {
+                ytRepo.getTrendingVideos()
+            } else {
+                ytRepo.searchVideos(category)
+            }
+            result.onSuccess { videos ->
+                _feedVideos.value = videos
+            }.onFailure { err ->
+                _feedError.value = err.message ?: "Không thể tải danh sách video. Kiểm tra mạng và thử lại."
+            }
+            _isLoadingFeed.value = false
+        }
+    }
+
+    fun openSearch() {
+        _isSearchActive.value = true
+        _hasSubmittedSearch.value = false
+    }
+
+    fun closeSearch() {
+        _isSearchActive.value = false
+        _searchQuery.value = ""
+        _searchSuggestions.value = emptyList()
+        _searchResults.value = emptyList()
+        _hasSubmittedSearch.value = false
+    }
+
+    fun onSearchQueryChange(query: String) {
+        _searchQuery.value = query
+        _hasSubmittedSearch.value = false
+        suggestionJob?.cancel()
+        if (query.isBlank()) {
+            _searchSuggestions.value = emptyList()
+            return
+        }
+        suggestionJob = viewModelScope.launch {
+            delay(220L)
+            _searchSuggestions.value = ytRepo.getSearchSuggestions(query)
+        }
+    }
+
+    fun submitSearch(rawQuery: String = _searchQuery.value) {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return
+
+        // Nếu người dùng dán trực tiếp link YouTube -> mở phát ngay!
+        val extractedUrl = YouTubeRepository.extractYouTubeUrl(trimmed)
+        if (extractedUrl != null) {
+            closeSearch()
+            openVideo(extractedUrl)
+            return
+        }
+
+        _searchQuery.value = trimmed
+        _hasSubmittedSearch.value = true
+        _searchSuggestions.value = emptyList()
+
+        viewModelScope.launch {
+            localRepo.addSearchQuery(trimmed)
+            _isSearching.value = true
+            ytRepo.searchVideos(trimmed)
+                .onSuccess { _searchResults.value = it }
+                .onFailure { showSnackbar("Lỗi tìm kiếm: ${it.message}") }
+            _isSearching.value = false
+        }
+    }
+
+    fun removeSearchHistory(query: String) {
+        viewModelScope.launch { localRepo.removeSearchQuery(query) }
+    }
+
+    fun handleIncomingTextOrUrl(text: String?) {
+        if (text.isNullOrBlank()) return
+        val url = YouTubeRepository.extractYouTubeUrl(text) ?: return
+        openVideo(url)
+    }
+
+    fun openVideo(url: String, audioOnlyOverride: Boolean? = null, startFromBeginning: Boolean = false) {
+        if (url.isBlank()) return
+        saveCurrentProgressNow()
+        loadVideoJob?.cancel()
+        prefetchJob?.cancel()
+        _isPlayerExpanded.value = true
+        _isLoadingVideo.value = true
+        _videoError.value = null
+        _commentsPage.value = null
+
+        val preferAudio = audioOnlyOverride ?: settings.value.audioFirstDefault
+
+        loadVideoJob = viewModelScope.launch {
+            val result = ytRepo.getVideoDetails(url)
+            result.onSuccess { details ->
+                val prefHeight = settings.value.preferredQualityHeight
+                val option = pickStreamOption(details, prefHeight, preferAudio)
+                val resumePositionMs = if (!startFromBeginning && !details.isLive) {
+                    val savedMs = localRepo.getSavedPositionMs(details.videoId)
+                    com.ytbmod.app.data.LocalLibraryRepository.computeResumePositionMs(
+                        savedPositionMs = savedMs,
+                        durationSeconds = details.durationSeconds
+                    )
+                } else {
+                    0L
+                }
+                playbackManager.playVideo(
+                    details = details,
+                    option = option,
+                    startPositionMs = resumePositionMs,
+                    playbackSpeed = settings.value.playbackSpeed,
+                    autoPlay = true
+                )
+                if (resumePositionMs >= 5_000L) {
+                    showSnackbar("Tiếp tục từ ${com.ytbmod.app.data.FormatUtils.formatDurationMs(resumePositionMs)}")
+                }
+                localRepo.addToWatchHistory(
+                    VideoItem(
+                        url = details.url,
+                        title = details.title,
+                        uploaderName = details.uploaderName,
+                        uploaderUrl = details.uploaderUrl,
+                        uploaderAvatarUrl = details.uploaderAvatarUrl,
+                        thumbnailUrl = details.thumbnailUrl,
+                        durationSeconds = details.durationSeconds,
+                        viewCount = details.viewCount,
+                        uploadDateText = details.uploadDateText,
+                        isLive = details.isLive
+                    )
+                )
+                loadComments(details.url)
+                // Tự động nạp trước ngầm video tiếp theo khi dùng Wi-Fi (hoặc tắt tiết kiệm 4G)
+                val on4G = com.ytbmod.app.data.NetworkHelper.isOnCellularOrMetered(app)
+                val shouldPrefetch = !(on4G && settings.value.dataSaver4G)
+                val nextUrl = details.relatedVideos.firstOrNull()?.url
+                if (shouldPrefetch && !nextUrl.isNullOrBlank()) {
+                    prefetchJob = viewModelScope.launch {
+                        delay(1500L)
+                        ytRepo.prefetchVideoDetails(nextUrl)
+                    }
+                }
+            }.onFailure { err ->
+                _videoError.value = err.message ?: "Không thể tải video này. Vui lòng thử lại."
+            }
+            _isLoadingVideo.value = false
+        }
+    }
+
+    private fun pickStreamOption(
+        details: VideoDetails,
+        preferredHeight: Int,
+        audioOnly: Boolean
+    ): VideoStreamOption? {
+        if (audioOnly) {
+            val useEco4G = settings.value.lowBitrateAudio4G &&
+                com.ytbmod.app.data.NetworkHelper.isOnCellularOrMetered(app)
+            if (useEco4G) {
+                return details.streamOptions.firstOrNull { it.isAudioOnly && it.height == -1 }
+                    ?: details.streamOptions.firstOrNull { it.isAudioOnly }
+                    ?: details.streamOptions.firstOrNull()
+            }
+            return details.streamOptions.firstOrNull { it.isAudioOnly && it.height == 0 }
+                ?: details.streamOptions.firstOrNull { it.isAudioOnly }
+                ?: details.streamOptions.firstOrNull()
+        }
+        val videoOpts = details.streamOptions.filter { !it.isAudioOnly }
+        return videoOpts.firstOrNull { it.height == preferredHeight }
+            ?: videoOpts.minByOrNull { kotlin.math.abs(it.height - preferredHeight) }
+            ?: details.streamOptions.firstOrNull()
+    }
+
+    private fun loadComments(videoUrl: String) {
+        viewModelScope.launch {
+            _isLoadingComments.value = true
+            ytRepo.getComments(videoUrl)
+                .onSuccess { _commentsPage.value = it }
+                .onFailure { _commentsPage.value = CommentsPage(0, emptyList()) }
+            _isLoadingComments.value = false
+        }
+    }
+
+    fun switchQuality(option: VideoStreamOption) {
+        viewModelScope.launch {
+            playbackManager.switchStreamOption(option)
+            if (!option.isAudioOnly && option.height > 0) {
+                localRepo.updatePreferredQuality(option.height)
+            }
+            showSnackbar("Đã chuyển sang ${option.label}")
+        }
+    }
+
+    fun toggleAudioVideoMode() {
+        val current = playbackState.value.currentVideo ?: return
+        viewModelScope.launch {
+            if (playbackState.value.isAudioOnly) {
+                val videoOpt = pickStreamOption(
+                    current,
+                    settings.value.preferredQualityHeight,
+                    audioOnly = false
+                )
+                if (videoOpt != null && !videoOpt.isAudioOnly) {
+                    playbackManager.switchStreamOption(videoOpt)
+                    showSnackbar("Đã chuyển sang xem Video (${videoOpt.label})")
+                }
+            } else {
+                val audioOpt = current.streamOptions.firstOrNull { it.isAudioOnly }
+                if (audioOpt != null) {
+                    playbackManager.switchStreamOption(audioOpt)
+                    showSnackbar("Đã chuyển sang Nghe Audio (tải trước 5–10 phút)")
+                }
+            }
+        }
+    }
+
+    fun activateBackgroundAudioMode() {
+        val current = playbackState.value.currentVideo ?: return
+        val audioOpt = current.streamOptions.firstOrNull { it.isAudioOnly }
+        viewModelScope.launch {
+            if (audioOpt != null && !playbackState.value.isAudioOnly) {
+                playbackManager.switchStreamOption(audioOpt)
+            }
+            showSnackbar("Đang nghe Audio (đệm sẵn 5–10p) — tắt màn hình ngay!")
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        playbackManager.setPlaybackSpeed(speed)
+        viewModelScope.launch { localRepo.updatePlaybackSpeed(speed) }
+    }
+
+    fun minimizePlayer() {
+        _isFullscreen.value = false
+        _isPlayerExpanded.value = false
+    }
+
+    fun expandPlayer() {
+        if (playbackState.value.currentVideo != null) {
+            _isPlayerExpanded.value = true
+        }
+    }
+
+    fun setFullscreen(enabled: Boolean) {
+        _isFullscreen.value = enabled
+    }
+
+    fun saveCurrentProgressNow() {
+        val st = playbackState.value
+        val vid = st.currentVideo ?: return
+        if (vid.isLive || vid.videoId.isBlank()) return
+        val pos = st.currentPositionMs
+        val dur = if (st.durationMs > 0L) st.durationMs else (vid.durationSeconds.coerceAtLeast(0L) * 1000L)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            localRepo.saveVideoProgress(vid.videoId, pos, dur)
+        }
+    }
+
+    fun closePlayer() {
+        saveCurrentProgressNow()
+        _isFullscreen.value = false
+        _isPlayerExpanded.value = false
+        playbackManager.stopAndClear()
+    }
+
+    // Settings & Headset controls
+    fun setSeekStepSeconds(seconds: Int) {
+        viewModelScope.launch {
+            localRepo.updateSeekStep(seconds)
+        }
+    }
+
+    fun adjustSeekStep(deltaSeconds: Int) {
+        viewModelScope.launch {
+            localRepo.adjustSeekStep(deltaSeconds)
+        }
+    }
+
+    fun setHeadsetMode(mode: HeadsetMode) {
+        viewModelScope.launch {
+            localRepo.updateHeadsetMode(mode)
+            val desc = when (mode) {
+                HeadsetMode.SINGLE_TAP_SEEK -> "Tai nghe 1 nút: 1 bấm = Tua +${settings.value.seekStepSeconds}s"
+                HeadsetMode.MULTI_TAP -> "Tai nghe 1 nút: Bấm 2 lần = Tua +${settings.value.seekStepSeconds}s"
+                HeadsetMode.NORMAL -> "Tai nghe chế độ mặc định"
+            }
+            showSnackbar(desc)
+        }
+    }
+
+    fun setMultiTapWindowMs(ms: Long) {
+        viewModelScope.launch { localRepo.updateMultiTapWindowMs(ms) }
+    }
+
+    fun setBeepOnSeek(enabled: Boolean) {
+        viewModelScope.launch { localRepo.updateBeepOnSeek(enabled) }
+    }
+
+    fun setAudioFirstDefault(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateAudioFirstDefault(enabled)
+            showSnackbar(
+                if (enabled) "Mặc định mở ở chế độ Nghe Audio siêu tốc"
+                else "Mặc định mở ở chế độ Xem Video"
+            )
+        }
+    }
+
+    fun setDataSaver4G(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateDataSaver4G(enabled)
+            showSnackbar(
+                if (enabled) "Bật tiết kiệm 4G: Wi-Fi đệm 10p · 4G đệm 2.5p"
+                else "Đã tắt giới hạn đệm 4G (luôn đệm sâu 5–10p)"
+            )
+        }
+    }
+
+    fun openOfflineItem(item: OfflineMediaItem) {
+        val file = File(item.filePath)
+        if (!file.exists()) {
+            showSnackbar("File tải xuống không còn tồn tại.")
+            viewModelScope.launch { downloadManager.deleteOfflineItem(item) }
+            return
+        }
+        saveCurrentProgressNow()
+        loadVideoJob?.cancel()
+        prefetchJob?.cancel()
+        _isPlayerExpanded.value = true
+        _isLoadingVideo.value = false
+        _videoError.value = null
+        _commentsPage.value = null
+
+        val localUri = android.net.Uri.fromFile(file).toString()
+        val opt = VideoStreamOption(
+            label = "${item.qualityLabel} (Offline)",
+            height = if (item.isAudioOnly) 0 else 720,
+            videoUrl = localUri,
+            audioUrl = null,
+            isAudioOnly = item.isAudioOnly
+        )
+        val details = VideoDetails(
+            url = item.url,
+            videoId = item.videoId,
+            title = item.title,
+            description = "Đang phát từ bộ nhớ máy (Offline — 0% mạng 4G/Wi-Fi).",
+            uploaderName = item.uploaderName,
+            uploaderUrl = "",
+            uploaderAvatarUrl = "",
+            subscriberCount = -1L,
+            viewCount = -1L,
+            likeCount = -1L,
+            uploadDateText = "Đã tải Offline",
+            thumbnailUrl = item.thumbnailUrl,
+            durationSeconds = item.durationSeconds,
+            isLive = false,
+            hlsUrl = null,
+            bestAudioUrl = if (item.isAudioOnly) localUri else null,
+            streamOptions = listOf(opt),
+            subtitles = emptyList(),
+            relatedVideos = offlineItems.value
+                .filter { it.filePath != item.filePath }
+                .map {
+                    VideoItem(
+                        url = it.filePath,
+                        title = it.title,
+                        uploaderName = "${it.uploaderName} · Offline",
+                        thumbnailUrl = it.thumbnailUrl,
+                        durationSeconds = it.durationSeconds
+                    )
+                },
+            isOffline = true
+        )
+
+        viewModelScope.launch {
+            val savedMs = localRepo.getSavedPositionMs(item.videoId)
+            val resumeMs = com.ytbmod.app.data.LocalLibraryRepository.computeResumePositionMs(
+                savedPositionMs = savedMs,
+                durationSeconds = item.durationSeconds
+            )
+            playbackManager.playVideo(
+                details = details,
+                option = opt,
+                startPositionMs = resumeMs,
+                playbackSpeed = settings.value.playbackSpeed,
+                autoPlay = true
+            )
+            if (resumeMs >= 5_000L) {
+                showSnackbar("Offline · Tiếp tục từ ${com.ytbmod.app.data.FormatUtils.formatDurationMs(resumeMs)}")
+            } else {
+                showSnackbar("Đang phát Offline (không tốn 4G)")
+            }
+        }
+    }
+
+    fun playAllOfflineItems() {
+        val list = offlineItems.value
+        if (list.isEmpty()) return
+        val rest = list.drop(1).map {
+            VideoItem(
+                url = it.filePath,
+                title = it.title,
+                uploaderName = "${it.uploaderName} · Offline",
+                thumbnailUrl = it.thumbnailUrl,
+                durationSeconds = it.durationSeconds
+            )
+        }
+        _playQueue.value = rest
+        openOfflineItem(list.first())
+    }
+
+    fun downloadCurrentVideo(audioOnly: Boolean) {
+        val details = playbackState.value.currentVideo ?: return
+        if (details.isOffline) {
+            showSnackbar("Bài này đã ở sẵn trong bộ nhớ Offline rồi.")
+            return
+        }
+        if (details.isLive) {
+            showSnackbar("Không thể tải luồng trực tiếp (Live).")
+            return
+        }
+        showSnackbar(if (audioOnly) "Đang tải Audio về máy..." else "Đang tải Video về máy...")
+        downloadManager.startDownload(details, audioOnly) { result ->
+            result.onSuccess { item ->
+                val mb = item.fileSizeBytes / (1024f * 1024f)
+                showSnackbar("Đã tải xong \"${item.title.take(24)}...\" (%.1f MB)".format(mb))
+            }.onFailure { err ->
+                showSnackbar("Lỗi tải: ${err.message}")
+            }
+        }
+    }
+
+    fun cancelDownload(videoId: String) {
+        downloadManager.cancelDownload(videoId)
+        showSnackbar("Đã hủy tải xuống")
+    }
+
+    fun deleteOfflineItem(item: OfflineMediaItem) {
+        viewModelScope.launch {
+            downloadManager.deleteOfflineItem(item)
+            showSnackbar("Đã xóa file Offline")
+        }
+    }
+
+    // Queue controls
+    fun addToQueue(video: VideoItem) {
+        val current = _playQueue.value.toMutableList()
+        if (current.none { it.url == video.url }) {
+            current.add(video)
+            _playQueue.value = current
+            showSnackbar("Đã thêm vào Hàng đợi (${current.size} bài)")
+        } else {
+            showSnackbar("Video đã có trong Hàng đợi")
+        }
+    }
+
+    fun removeFromQueue(url: String) {
+        _playQueue.value = _playQueue.value.filterNot { it.url == url }
+    }
+
+    fun playFromQueue(index: Int) {
+        val current = _playQueue.value
+        if (index !in current.indices) return
+        val target = current[index]
+        _playQueue.value = current.filterIndexed { i, _ -> i != index }
+        openVideoOrOffline(target.url)
+    }
+
+    fun clearQueue() {
+        _playQueue.value = emptyList()
+        showSnackbar("Đã xóa Hàng đợi phát")
+    }
+
+    fun playNextNow() {
+        handleTrackEnded()
+    }
+
+    // Subtitles & Sleep Timer
+    fun selectSubtitle(subtitle: SubtitleOption?) {
+        viewModelScope.launch {
+            playbackManager.switchSubtitle(subtitle)
+            showSnackbar(
+                if (subtitle == null) "Đã tắt phụ đề"
+                else "Phụ đề: ${subtitle.label}"
+            )
+        }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        viewModelScope.launch {
+            playbackManager.setSleepTimer(minutes)
+            val msg = when {
+                minutes > 0 -> "Hẹn giờ tắt ngủ sau $minutes phút (có giảm âm êm dịu)"
+                minutes == -1 -> "Hẹn giờ tắt ngủ sau khi hết video này"
+                else -> "Đã tắt hẹn giờ ngủ"
+            }
+            showSnackbar(msg)
+        }
+    }
+
+    // v2.0 Audio & Automation Settings
+    fun setSponsorBlockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateSponsorBlockEnabled(enabled)
+            showSnackbar(if (enabled) "Đã bật SponsorBlock (tự bỏ qua quảng cáo tài trợ)" else "Đã tắt SponsorBlock")
+        }
+    }
+
+    fun setSkipSilenceEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateSkipSilenceEnabled(enabled)
+            showSnackbar(if (enabled) "Đã bật Bỏ qua khoảng lặng (Skip Silence)" else "Đã tắt Bỏ qua khoảng lặng")
+        }
+    }
+
+    fun setVolumeBoostPercent(percent: Int) {
+        viewModelScope.launch { localRepo.updateVolumeBoostPercent(percent) }
+    }
+
+    fun setAutoPlayNext(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateAutoPlayNext(enabled)
+            showSnackbar(if (enabled) "Đã bật Tự động phát bài tiếp theo" else "Đã tắt Tự động phát tiếp")
+        }
+    }
+
+    fun setRepeatOne(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateRepeatOne(enabled)
+            showSnackbar(if (enabled) "Đang bật Lặp lại 1 bài" else "Đã tắt Lặp lại")
+        }
+    }
+
+    // Remote Bluetooth Key Learning
+    fun startLearningRemoteKey(target: RemoteLearnTarget) {
+        RemoteKeyBus.startLearning(target)
+        RemoteKeyBus.reportSignal("Đang chờ tín hiệu từ Remote cho lệnh: ${target.labelVi}...")
+    }
+
+    fun cancelLearningRemoteKey() {
+        RemoteKeyBus.cancelLearning()
+    }
+
+    fun clearRemoteKey(target: RemoteLearnTarget) {
+        viewModelScope.launch {
+            when (target) {
+                RemoteLearnTarget.SEEK_FORWARD -> localRepo.updateRemoteSeekForwardKey(-1)
+                RemoteLearnTarget.SEEK_BACKWARD -> localRepo.updateRemoteSeekBackwardKey(-1)
+                RemoteLearnTarget.PLAY_PAUSE -> localRepo.updateRemotePlayPauseKey(-1)
+                RemoteLearnTarget.NONE -> Unit
+            }
+            showSnackbar("Đã xóa nút ${target.labelVi}")
+        }
+    }
+
+    fun setRemoteVolumeSeekScreenOff(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateRemoteVolumeSeekScreenOff(enabled)
+            showSnackbar(
+                if (enabled) "Đã bật: Nút Chụp ảnh / Volume trên Remote sẽ tua ±${settings.value.seekStepSeconds}s khi tắt màn hình"
+                else "Đã tắt chế độ bắt nút Volume khi tắt màn hình"
+            )
+        }
+    }
+
+    fun setRemoteOnlyExternalDevice(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateRemoteOnlyExternalDevice(enabled)
+            showSnackbar(
+                if (enabled) "Tách riêng Remote Bluetooth — nút âm lượng trên thân máy hoạt động bình thường!"
+                else "Cho phép nhận cả nút âm lượng trên thân điện thoại"
+            )
+        }
+    }
+
+    fun setRemoteScreenOffDoubleTap(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateRemoteScreenOffDoubleTap(enabled)
+            showSnackbar(
+                if (enabled) "Tắt màn hình: Bấm 1 lần = Âm lượng · Bấm nhanh 2 lần = Tua ±${settings.value.seekStepSeconds}s"
+                else "Tắt màn hình: Bấm 1 lần nút Chụp ảnh trên Remote = Tua ngay"
+            )
+        }
+    }
+
+    fun onHardwareKeyEvent(
+        keyCode: Int,
+        action: Int,
+        repeatCount: Int,
+        isExternalDevice: Boolean,
+        deviceName: String
+    ): Boolean {
+        val learning = RemoteKeyBus.learningTarget.value
+        if (learning != RemoteLearnTarget.NONE) {
+            if (!RemoteKeyBus.isLearnableKey(keyCode)) return false
+            if (action != android.view.KeyEvent.ACTION_DOWN) return true
+            if (repeatCount > 0) return true
+
+            val keyName = RemoteKeyBus.formatKeyName(keyCode)
+            val screenOffCapable = RemoteKeyBus.isScreenOffSupportedKey(keyCode)
+            val isVol = RemoteKeyBus.isVolumeKey(keyCode)
+            val sourceTag = if (isExternalDevice) {
+                "Remote Bluetooth (${deviceName.ifBlank { "External" }})"
+            } else {
+                "Nút trên thân điện thoại"
+            }
+
+            viewModelScope.launch {
+                when (learning) {
+                    RemoteLearnTarget.SEEK_FORWARD -> localRepo.updateRemoteSeekForwardKey(keyCode)
+                    RemoteLearnTarget.SEEK_BACKWARD -> localRepo.updateRemoteSeekBackwardKey(keyCode)
+                    RemoteLearnTarget.PLAY_PAUSE -> localRepo.updateRemotePlayPauseKey(keyCode)
+                    RemoteLearnTarget.NONE -> Unit
+                }
+                if (isVol && !settings.value.remoteVolumeSeekScreenOff) {
+                    localRepo.updateRemoteVolumeSeekScreenOff(true)
+                }
+            }
+
+            val suffix = buildString {
+                append("Nguồn: $sourceTag\n")
+                if (isExternalDevice) {
+                    append("✓ Đã tách biệt hoàn toàn với nút âm lượng trên thân máy!\n")
+                }
+                if (screenOffCapable) {
+                    append("✓ Hỗ trợ cả khi TẮT màn hình!")
+                } else {
+                    append("• Hoạt động khi đang mở app")
+                }
+            }
+            RemoteKeyBus.reportSignal("Đã học [$keyName] → ${learning.labelVi}\n$suffix")
+            HeadsetEventBus.record("LEARN $keyName", "Gán lệnh: ${learning.labelVi} ($sourceTag)")
+            RemoteKeyBus.cancelLearning()
+            showSnackbar("Đã học phím $keyName từ $sourceTag")
+            return true
+        }
+
+        // Khi MÀN HÌNH ĐANG MỞ: nút Volume (VOL+ / VOL-) LUÔN để tăng/giảm âm lượng bình thường!
+        // Khi TẮT MÀN HÌNH: PlaybackService sẽ tự chuyển nút Chụp ảnh (VOL+) / VOL- thành tua ±Xs.
+        if (RemoteKeyBus.isVolumeKey(keyCode)) {
+            return false
+        }
+
+        if (settings.value.remoteOnlyExternalDevice && !isExternalDevice) {
+            return false
+        }
+
+        val matched = RemoteKeyBus.matchLearnedAction(keyCode, settings.value)
+        if (matched == RemoteMatchedAction.NONE) return false
+
+        if (action != android.view.KeyEvent.ACTION_DOWN) return true
+        if (repeatCount > 0) return true
+
+        val step = settings.value.seekStepSeconds
+        val keyName = RemoteKeyBus.formatKeyName(keyCode)
+        when (matched) {
+            RemoteMatchedAction.SEEK_FORWARD -> {
+                playbackManager.seekBySeconds(step)
+                HeadsetEventBus.record("REMOTE $keyName", "Tua tiến +${step}s")
+                HeadsetEventBus.emitSeekNotice("Remote: Tua tiến +${step}s")
+            }
+            RemoteMatchedAction.SEEK_BACKWARD -> {
+                playbackManager.seekBySeconds(-step)
+                HeadsetEventBus.record("REMOTE $keyName", "Tua lùi -${step}s")
+                HeadsetEventBus.emitSeekNotice("Remote: Tua lùi -${step}s")
+            }
+            RemoteMatchedAction.PLAY_PAUSE -> {
+                playbackManager.togglePlayPause()
+                HeadsetEventBus.record("REMOTE $keyName", "Phát / Tạm dừng")
+            }
+            RemoteMatchedAction.NONE -> Unit
+        }
+        return true
+    }
+
+    fun reportNonKeyRemoteGesture() {
+        if (RemoteKeyBus.learningTarget.value != RemoteLearnTarget.NONE) {
+            RemoteKeyBus.reportSignal(
+                "Nút này trên remote giả lập vuốt cảm ứng (không gửi mã phím). Hãy thử bấm 2 nút tròn bên dưới (Quay phim / Chụp ảnh) để học lệnh!"
+            )
+        }
+    }
+
+    fun openRelatedOrOffline(url: String) {
+        openVideoOrOffline(url)
+    }
+
+    fun setLowBitrateAudio4G(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateLowBitrateAudio4G(enabled)
+            showSnackbar(
+                if (enabled) "Audio 4G siêu nhẹ (~56kbps · ~25 MB/giờ)"
+                else "Audio 4G chất lượng chuẩn (~128kbps · ~57 MB/giờ)"
+            )
+        }
+    }
+
+    fun refreshCacheSize() {
+        val bytes = com.ytbmod.app.player.MediaCacheManager.getCacheSizeBytes(app)
+        _mediaCacheMb.value = bytes / (1024f * 1024f)
+    }
+
+    fun clearMediaCache() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.ytbmod.app.player.MediaCacheManager.clearAllCache(app)
+            refreshCacheSize()
+        }
+        showSnackbar("Đã dọn sạch bộ nhớ đệm Audio/Video")
+    }
+
+    fun clearHeadsetLogs() {
+        HeadsetEventBus.clearLogs()
+    }
+
+    // Subscriptions & Playlists
+    fun toggleSubscribeCurrentChannel() {
+        val details = playbackState.value.currentVideo ?: return
+        if (details.uploaderUrl.isBlank()) return
+        viewModelScope.launch {
+            val added = localRepo.toggleSubscription(
+                SubscribedChannel(
+                    url = details.uploaderUrl,
+                    name = details.uploaderName,
+                    avatarUrl = details.uploaderAvatarUrl,
+                    subscriberCount = details.subscriberCount
+                )
+            )
+            showSnackbar(if (added) "Đã đăng ký ${details.uploaderName}" else "Đã hủy đăng ký ${details.uploaderName}")
+        }
+    }
+
+    fun refreshSubscriptionsFeed() {
+        val subs = subscriptions.value
+        if (subs.isEmpty()) {
+            _subscriptionVideos.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingSubFeed.value = true
+            val aggregated = mutableListOf<VideoItem>()
+            for (ch in subs.take(8)) {
+                ytRepo.getChannelLatestVideos(ch.url).onSuccess { list ->
+                    aggregated.addAll(list.take(5))
+                }
+            }
+            _subscriptionVideos.value = aggregated
+            _isLoadingSubFeed.value = false
+        }
+    }
+
+    fun toggleVideoInPlaylist(playlistId: String, video: VideoItem) {
+        viewModelScope.launch {
+            val added = localRepo.toggleVideoInPlaylist(playlistId, video)
+            showSnackbar(if (added) "Đã thêm vào danh sách phát" else "Đã xóa khỏi danh sách phát")
+        }
+    }
+
+    fun createPlaylist(name: String) {
+        viewModelScope.launch {
+            localRepo.createPlaylist(name)
+            showSnackbar("Đã tạo danh sách phát \"$name\"")
+        }
+    }
+
+    fun clearWatchHistory() {
+        viewModelScope.launch {
+            localRepo.clearWatchHistory()
+            showSnackbar("Đã xóa lịch sử xem")
+        }
+    }
+
+    fun showSnackbar(msg: String) {
+        _snackbarMessage.value = msg
+    }
+
+    fun consumeSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    override fun onCleared() {
+        playbackManager.release()
+        super.onCleared()
+    }
+}
