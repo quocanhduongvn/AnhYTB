@@ -48,6 +48,7 @@ fun SubscriptionsScreen(
     videoProgressMap: Map<String, Long>,
     isLoading: Boolean,
     onRefresh: () -> Unit,
+    onOpenChannel: (SubscribedChannel) -> Unit,
     onOpenVideo: (String) -> Unit
 ) {
     Column(
@@ -123,7 +124,7 @@ fun SubscriptionsScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .width(64.dp)
-                        .clickable(onClick = onRefresh)
+                        .clickable { onOpenChannel(ch) }
                 ) {
                     ChannelAvatar(avatarUrl = ch.avatarUrl, name = ch.name, sizeDp = 50)
                     Spacer(modifier = Modifier.height(5.dp))

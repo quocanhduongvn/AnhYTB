@@ -1015,6 +1015,7 @@ fun VancedPlayerScreen(
     onRemoveFromQueue: (String) -> Unit,
     onPlayFromQueue: (Int) -> Unit,
     onClearQueue: () -> Unit,
+    onOpenChannel: (url: String, name: String, avatar: String) -> Unit,
     onToggleSubscribe: () -> Unit,
     onToggleVideoInPlaylist: (String, VideoItem) -> Unit,
     onOpenRelatedVideo: (String) -> Unit,
@@ -1375,6 +1376,13 @@ fun VancedPlayerScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clickable(enabled = details.uploaderUrl.isNotBlank()) {
+                                onOpenChannel(
+                                    details.uploaderUrl,
+                                    details.uploaderName,
+                                    details.uploaderAvatarUrl
+                                )
+                            }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

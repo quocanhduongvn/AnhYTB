@@ -54,6 +54,7 @@ import com.ytbmod.app.ui.MainTab
 import com.ytbmod.app.ui.MainViewModel
 import com.ytbmod.app.ui.components.MiniPlayerBar
 import com.ytbmod.app.ui.player.VancedPlayerScreen
+import com.ytbmod.app.ui.screens.ChannelScreen
 import com.ytbmod.app.ui.screens.HomeScreen
 import com.ytbmod.app.ui.screens.LibraryScreen
 import com.ytbmod.app.ui.screens.SettingsScreen
@@ -226,6 +227,10 @@ private fun YtbModRoot(
     val subscriptions by viewModel.subscriptions.collectAsState()
     val subscriptionVideos by viewModel.subscriptionVideos.collectAsState()
     val isLoadingSubFeed by viewModel.isLoadingSubFeed.collectAsState()
+    val openedChannel by viewModel.openedChannel.collectAsState()
+    val isChannelOpen by viewModel.isChannelOpen.collectAsState()
+    val isLoadingChannel by viewModel.isLoadingChannel.collectAsState()
+    val channelError by viewModel.channelError.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
     val videoProgressMap by viewModel.videoProgressMap.collectAsState()
     val offlineItems by viewModel.offlineItems.collectAsState()
@@ -259,16 +264,22 @@ private fun YtbModRoot(
     }
 
     // Handle Back Navigation smoothly like YouTube Vanced
-    BackHandler(enabled = isFullscreen || isPlayerExpanded || isSearchActive) {
+    BackHandler(enabled = isFullscreen || isPlayerExpanded || isChannelOpen || isSearchActive) {
         when {
             isFullscreen -> viewModel.setFullscreen(false)
             isPlayerExpanded -> viewModel.minimizePlayer()
+            isChannelOpen -> viewModel.closeChannel()
             isSearchActive -> viewModel.closeSearch()
         }
     }
 
     val isSubscribed = remember(playbackState.currentVideo, subscriptions) {
         val chUrl = playbackState.currentVideo?.uploaderUrl.orEmpty()
+        chUrl.isNotBlank() && subscriptions.any { it.url == chUrl }
+    }
+
+    val isOpenedChannelSubscribed = remember(openedChannel, subscriptions) {
+        val chUrl = openedChannel?.url.orEmpty()
         chUrl.isNotBlank() && subscriptions.any { it.url == chUrl }
     }
 
@@ -322,6 +333,7 @@ private fun YtbModRoot(
                 onRemoveFromQueue = { viewModel.removeFromQueue(it) },
                 onPlayFromQueue = { viewModel.playFromQueue(it) },
                 onClearQueue = { viewModel.clearQueue() },
+                onOpenChannel = { url, name, avatar -> viewModel.openChannel(url, name, avatar) },
                 onToggleSubscribe = { viewModel.toggleSubscribeCurrentChannel() },
                 onToggleVideoInPlaylist = { plId, vid -> viewModel.toggleVideoInPlaylist(plId, vid) },
                 onOpenRelatedVideo = { url -> viewModel.openRelatedOrOffline(url) },
@@ -388,7 +400,20 @@ private fun YtbModRoot(
                 .statusBarsPadding()
                 .padding(innerPadding)
         ) {
-            when (selectedTab) {
+            if (isChannelOpen) {
+                ChannelScreen(
+                    channel = openedChannel,
+                    isLoading = isLoadingChannel,
+                    error = channelError,
+                    isSubscribed = isOpenedChannelSubscribed,
+                    videoProgressMap = videoProgressMap,
+                    onBack = { viewModel.closeChannel() },
+                    onRetry = { viewModel.reloadOpenedChannel() },
+                    onToggleSubscribe = { viewModel.toggleSubscribeOpenedChannel() },
+                    onOpenVideo = { viewModel.openVideo(it) },
+                    onAddToQueue = { viewModel.addToQueue(it) }
+                )
+            } else when (selectedTab) {
                 MainTab.HOME -> HomeScreen(
                     selectedCategory = selectedCategory,
                     feedVideos = feedVideos,
@@ -418,6 +443,7 @@ private fun YtbModRoot(
                     videoProgressMap = videoProgressMap,
                     isLoading = isLoadingSubFeed,
                     onRefresh = { viewModel.refreshSubscriptionsFeed() },
+                    onOpenChannel = { ch -> viewModel.openChannel(ch.url, ch.name, ch.avatarUrl) },
                     onOpenVideo = { viewModel.openVideo(it) }
                 )
 

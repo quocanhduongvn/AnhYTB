@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ytbmod.app.YtbModApp
+import com.ytbmod.app.data.ChannelDetails
 import com.ytbmod.app.data.CommentsPage
 import com.ytbmod.app.data.DownloadTaskState
 import com.ytbmod.app.data.HeadsetMode
@@ -146,12 +147,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoadingSubFeed = MutableStateFlow(false)
     val isLoadingSubFeed: StateFlow<Boolean> = _isLoadingSubFeed.asStateFlow()
 
+    // Channel details page
+    private val _openedChannel = MutableStateFlow<ChannelDetails?>(null)
+    val openedChannel: StateFlow<ChannelDetails?> = _openedChannel.asStateFlow()
+
+    private val _isChannelOpen = MutableStateFlow(false)
+    val isChannelOpen: StateFlow<Boolean> = _isChannelOpen.asStateFlow()
+
+    private val _isLoadingChannel = MutableStateFlow(false)
+    val isLoadingChannel: StateFlow<Boolean> = _isLoadingChannel.asStateFlow()
+
+    private val _channelError = MutableStateFlow<String?>(null)
+    val channelError: StateFlow<String?> = _channelError.asStateFlow()
+
     // Snackbar message
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     private var suggestionJob: Job? = null
     private var loadVideoJob: Job? = null
+    private var loadChannelJob: Job? = null
     private var prefetchJob: Job? = null
 
     private val _mediaCacheMb = MutableStateFlow(0f)
@@ -208,9 +223,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: MainTab) {
+        _isChannelOpen.value = false
         _selectedTab.value = tab
         if (tab == MainTab.SUBSCRIPTIONS && _subscriptionVideos.value.isEmpty()) {
             refreshSubscriptionsFeed()
+        }
+    }
+
+    fun openChannel(channelUrl: String, fallbackName: String = "", fallbackAvatar: String = "") {
+        if (channelUrl.isBlank()) {
+            showSnackbar("Không có liên kết kênh cho video này.")
+            return
+        }
+        loadChannelJob?.cancel()
+        // Thu nhỏ player thành Mini-Player để người dùng vẫn nghe tiếp trong lúc lướt kênh!
+        if (_isPlayerExpanded.value) {
+            _isFullscreen.value = false
+            _isPlayerExpanded.value = false
+        }
+        _isSearchActive.value = false
+        _isChannelOpen.value = true
+        _isLoadingChannel.value = true
+        _channelError.value = null
+        _openedChannel.value = ChannelDetails(
+            url = channelUrl,
+            name = fallbackName,
+            avatarUrl = fallbackAvatar
+        )
+
+        loadChannelJob = viewModelScope.launch {
+            ytRepo.getChannelDetails(channelUrl)
+                .onSuccess { details ->
+                    _openedChannel.value = details
+                }
+                .onFailure { err ->
+                    _channelError.value = err.message ?: "Không thể tải thông tin kênh. Vui lòng thử lại."
+                }
+            _isLoadingChannel.value = false
+        }
+    }
+
+    fun reloadOpenedChannel() {
+        val ch = _openedChannel.value ?: return
+        openChannel(ch.url, ch.name, ch.avatarUrl)
+    }
+
+    fun closeChannel() {
+        _isChannelOpen.value = false
+    }
+
+    fun toggleSubscribeOpenedChannel() {
+        val ch = _openedChannel.value ?: return
+        if (ch.url.isBlank()) return
+        viewModelScope.launch {
+            val added = localRepo.toggleSubscription(
+                SubscribedChannel(
+                    url = ch.url,
+                    name = ch.name,
+                    avatarUrl = ch.avatarUrl,
+                    subscriberCount = ch.subscriberCount
+                )
+            )
+            showSnackbar(if (added) "Đã đăng ký ${ch.name}" else "Đã hủy đăng ký ${ch.name}")
         }
     }
 

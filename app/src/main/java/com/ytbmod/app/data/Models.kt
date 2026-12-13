@@ -142,6 +142,16 @@ data class SubscribedChannel(
     val subscriberCount: Long = -1L
 )
 
+data class ChannelDetails(
+    val url: String,
+    val name: String,
+    val avatarUrl: String = "",
+    val bannerUrl: String = "",
+    val subscriberCount: Long = -1L,
+    val description: String = "",
+    val videos: List<VideoItem> = emptyList()
+)
+
 @Serializable
 data class SavedPlaylist(
     val id: String,

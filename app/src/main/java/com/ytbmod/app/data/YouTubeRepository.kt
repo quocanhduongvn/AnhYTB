@@ -318,25 +318,48 @@ class YouTubeRepository {
         }
     }
 
-    suspend fun getChannelLatestVideos(channelUrl: String): Result<List<VideoItem>> =
+    suspend fun getChannelDetails(channelUrl: String): Result<ChannelDetails> =
         withContext(Dispatchers.IO) {
             runCatching {
                 ensureInitialized()
                 val yt = ServiceList.YouTube
                 val channelInfo = ChannelInfo.getInfo(yt, channelUrl)
+                val avatar = bestImageUrl(channelInfo.avatars)
+                val banner = bestImageUrl(channelInfo.banners)
                 val videosTab = channelInfo.tabs.firstOrNull { tab ->
                     tab.contentFilters.any { it.equals("videos", ignoreCase = true) }
                 } ?: channelInfo.tabs.firstOrNull()
-                if (videosTab == null) return@runCatching emptyList()
-                val tabInfo = ChannelTabInfo.getInfo(yt, videosTab)
-                tabInfo.relatedItems
-                    .filterIsInstance<StreamInfoItem>()
-                    .map { item ->
-                        item.toVideoItem(
-                            fallbackUploader = channelInfo.name.orEmpty(),
-                            fallbackAvatar = bestImageUrl(channelInfo.avatars)
-                        )
-                    }
+
+                val videos = if (videosTab != null) {
+                    val tabInfo = ChannelTabInfo.getInfo(yt, videosTab)
+                    tabInfo.relatedItems
+                        .filterIsInstance<StreamInfoItem>()
+                        .map { item ->
+                            item.toVideoItem(
+                                fallbackUploader = channelInfo.name.orEmpty(),
+                                fallbackAvatar = avatar
+                            )
+                        }
+                } else {
+                    emptyList()
+                }
+
+                ChannelDetails(
+                    url = channelInfo.url.ifBlank { channelUrl },
+                    name = channelInfo.name.orEmpty(),
+                    avatarUrl = avatar,
+                    bannerUrl = banner,
+                    subscriberCount = channelInfo.subscriberCount,
+                    description = channelInfo.description.orEmpty(),
+                    videos = videos
+                )
+            }
+        }
+
+    suspend fun getChannelLatestVideos(channelUrl: String): Result<List<VideoItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                getChannelDetails(channelUrl).getOrThrow().videos
             }
         }
 
