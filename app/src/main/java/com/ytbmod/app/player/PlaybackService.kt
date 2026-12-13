@@ -127,10 +127,7 @@ class PlaybackService : MediaSessionService() {
     private var sponsorFetchJob: Job? = null
 
     // Bộ bắt nút Chụp ảnh / Volume của Remote Bluetooth khi tắt màn hình / ở màn hình khóa
-    private var ignoreVolumeEventsUntilMs: Long = 0L
-    private var lastKnownMusicVolume: Int = -1
-    private var lastScreenOffVolEventMs: Long = 0L
-    private var lastScreenOffVolDirection: Int = 0
+    private val volumeGuard = ScreenOffVolumeGuard()
     private var volumeReceiverRegistered: Boolean = false
     @Volatile
     private var screenOffPendingUnlock: Boolean = false
@@ -145,53 +142,31 @@ class PlaybackService : MediaSessionService() {
         return screenOffPendingUnlock
     }
 
-    private fun handleMusicVolumeChanged(newVol: Int, prevHint: Int) {
+    private fun handleMusicVolumeChanged(newVol: Int) {
         val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        val prevVol = if (prevHint >= 0) prevHint else lastKnownMusicVolume
-        val now = System.currentTimeMillis()
-
-        if (now < ignoreVolumeEventsUntilMs) {
-            lastKnownMusicVolume = newVol
-            return
-        }
-
         val lockedOrOff = isScreenOffOrLocked()
         val remoteConnected = !currentSettings.remoteOnlyExternalDevice ||
             RemoteKeyBus.hasConnectedExternalRemote(applicationContext)
 
         if (!currentSettings.remoteVolumeSeekScreenOff || !remoteConnected || !lockedOrOff || !exoPlayer.isPlaying) {
-            lastKnownMusicVolume = newVol
+            volumeGuard.syncBaseline(newVol)
             return
         }
 
-        if (newVol >= 0 && prevVol >= 0 && newVol != prevVol) {
-            val isVolumeUp = newVol > prevVol
-            val direction = if (isVolumeUp) 1 else -1
+        val maxVol = audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val decision = volumeGuard.onVolumeObserved(
+            newVol = newVol,
+            maxVol = maxVol,
+            nowMs = System.currentTimeMillis(),
+            doubleTapRequired = currentSettings.remoteScreenOffDoubleTap
+        )
 
-            if (currentSettings.remoteScreenOffDoubleTap) {
-                val isQuickSecondTap = (now - lastScreenOffVolEventMs <= 550L) &&
-                    (direction == lastScreenOffVolDirection)
-                if (!isQuickSecondTap) {
-                    lastScreenOffVolEventMs = now
-                    lastScreenOffVolDirection = direction
-                    lastKnownMusicVolume = newVol
-                    return
-                }
-                lastScreenOffVolEventMs = 0L
-                lastScreenOffVolDirection = 0
-                val restoreVol = (prevVol - direction).coerceIn(
-                    0,
-                    audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                )
-                ignoreVolumeEventsUntilMs = now + 420L
-                runCatching { audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, restoreVol, 0) }
-                lastKnownMusicVolume = restoreVol
-            } else {
-                ignoreVolumeEventsUntilMs = now + 420L
-                runCatching { audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, prevVol, 0) }
-                lastKnownMusicVolume = prevVol
+        if (decision is ScreenOffVolumeGuard.Decision.TriggerSeek) {
+            runCatching {
+                audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, decision.restoreToVolume, 0)
             }
 
+            val isVolumeUp = decision.isVolumeUp
             val virtualKey = if (isVolumeUp) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
             val matched = RemoteKeyBus.matchLearnedAction(virtualKey, currentSettings)
             val step = currentSettings.seekStepSeconds
@@ -237,10 +212,10 @@ class PlaybackService : MediaSessionService() {
             }
 
             if (action == Intent.ACTION_USER_PRESENT) {
-                // Người dùng thật sự mở khóa điện thoại -> trả lại tăng/giảm âm lượng bình thường!
                 screenOffPendingUnlock = false
                 val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                lastKnownMusicVolume = audioMgr?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: lastKnownMusicVolume
+                val cur = audioMgr?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1
+                if (cur >= 0) volumeGuard.syncBaseline(cur)
                 return
             }
 
@@ -248,8 +223,7 @@ class PlaybackService : MediaSessionService() {
                 val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
                 if (streamType != AudioManager.STREAM_MUSIC) return
                 val newVol = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1)
-                val prevExtra = intent.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1)
-                handleMusicVolumeChanged(newVol, prevExtra)
+                handleMusicVolumeChanged(newVol)
             }
         }
     }
@@ -408,7 +382,8 @@ class PlaybackService : MediaSessionService() {
     private fun registerRemoteVolumeReceiver() {
         if (volumeReceiverRegistered) return
         val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        lastKnownMusicVolume = audioMgr?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1
+        val initVol = audioMgr?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1
+        if (initVol >= 0) volumeGuard.syncBaseline(initVol)
         val filter = IntentFilter().apply {
             addAction("android.media.VOLUME_CHANGED_ACTION")
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -430,8 +405,8 @@ class PlaybackService : MediaSessionService() {
                 override fun onChange(selfChange: Boolean) {
                     val mgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
                     val cur = mgr.getStreamVolume(AudioManager.STREAM_MUSIC)
-                    if (cur != lastKnownMusicVolume) {
-                        handleMusicVolumeChanged(cur, lastKnownMusicVolume)
+                    if (cur != volumeGuard.lastKnownVolume) {
+                        handleMusicVolumeChanged(cur)
                     }
                 }
             }
@@ -494,17 +469,17 @@ class PlaybackService : MediaSessionService() {
             return
         }
         val maxVol = audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(2)
-        var curVol = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val curVol = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC)
         if (curVol >= maxVol) {
-            ignoreVolumeEventsUntilMs = System.currentTimeMillis() + 350L
-            curVol = maxVol - 1
-            runCatching { audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, curVol, 0) }
+            val adjusted = maxVol - 1
+            volumeGuard.markSelfVolumeAdjust(adjusted, System.currentTimeMillis())
+            runCatching { audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, adjusted, 0) }
         } else if (curVol <= 0) {
-            ignoreVolumeEventsUntilMs = System.currentTimeMillis() + 350L
-            curVol = 1
-            runCatching { audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, curVol, 0) }
+            volumeGuard.markSelfVolumeAdjust(1, System.currentTimeMillis())
+            runCatching { audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0) }
+        } else {
+            volumeGuard.syncBaseline(curVol)
         }
-        lastKnownMusicVolume = curVol
     }
 
     private fun attachPlayerMonitors() {
