@@ -34,12 +34,18 @@ object MediaCacheManager {
     }
 
     fun buildCacheDataSourceFactory(context: Context): CacheDataSource.Factory {
-        val upstreamFactory = OkHttpDataSource.Factory(OkHttpDownloader.okHttpClient)
+        val rawOkHttpFactory = OkHttpDataSource.Factory(OkHttpDownloader.streamOkHttpClient)
             .setUserAgent(OkHttpDownloader.USER_AGENT)
+
+        // Chia mảnh 2 MB cho googlevideo.com để phá giới hạn bóp băng thông YouTube CDN!
+        val chunkedUpstreamFactory = YoutubeChunkedDataSource.Factory(
+            upstreamFactory = rawOkHttpFactory,
+            chunkSizeBytes = YoutubeChunkedDataSource.DEFAULT_CHUNK_SIZE_BYTES
+        )
 
         return CacheDataSource.Factory()
             .setCache(getCache(context))
-            .setUpstreamDataSourceFactory(upstreamFactory)
+            .setUpstreamDataSourceFactory(chunkedUpstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 

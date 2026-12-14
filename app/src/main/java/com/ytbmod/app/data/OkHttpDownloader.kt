@@ -59,12 +59,39 @@ class OkHttpDownloader private constructor(
         const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
 
+        private fun createHighSpeedDispatcher(): okhttp3.Dispatcher {
+            return okhttp3.Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 20
+            }
+        }
+
+        /**
+         * Client dành cho API / NewPipeExtractor / Comments / Thumbnail.
+         */
         val okHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(25, TimeUnit.SECONDS)
-                .writeTimeout(20, TimeUnit.SECONDS)
+                .dispatcher(createHighSpeedDispatcher())
+                .connectionPool(okhttp3.ConnectionPool(16, 10, TimeUnit.MINUTES))
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
+
+        /**
+         * Client chuyên dụng 100% băng thông cho ExoPlayer stream (không bị xếp hàng sau ảnh/bình luận).
+         */
+        val streamOkHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .dispatcher(createHighSpeedDispatcher())
+                .connectionPool(okhttp3.ConnectionPool(12, 10, TimeUnit.MINUTES))
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .followRedirects(true)
                 .followSslRedirects(true)

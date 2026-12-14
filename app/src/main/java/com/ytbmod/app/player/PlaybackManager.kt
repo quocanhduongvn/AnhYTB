@@ -13,6 +13,7 @@ import com.ytbmod.app.data.VideoDetails
 import com.ytbmod.app.data.VideoStreamOption
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +42,8 @@ class PlaybackManager(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var controller: MediaController? = null
+    private var progressTickerJob: Job? = null
+    private var isUiVisible: Boolean = true
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -70,18 +73,55 @@ class PlaybackManager(private val context: Context) {
         mediaController.addListener(playerListener)
         _state.value = _state.value.copy(isConnected = true)
         updateSnapshot()
-        startProgressTicker()
+        if (isUiVisible) {
+            startProgressTicker()
+        }
+    }
+
+    /**
+     * Tắt hoàn toàn vòng lặp 400ms khi tắt màn hình / thu nhỏ app (9.000 lần wake CPU/giờ -> 0!)
+     * và báo PlaybackService tự tắt/bật Video track (nếu không ở chế độ PiP).
+     */
+    fun setUiForeground(visible: Boolean, inPipMode: Boolean = false) {
+        isUiVisible = visible || inPipMode
+        if (isUiVisible) {
+            updateSnapshot()
+            startProgressTicker()
+            sendVideoSurfaceActive(true)
+        } else {
+            stopProgressTicker()
+            sendVideoSurfaceActive(false)
+        }
+    }
+
+    private fun sendVideoSurfaceActive(active: Boolean) {
+        val ctrl = controller ?: return
+        val extras = Bundle().apply {
+            putBoolean(PlaybackService.EXTRA_VIDEO_SURFACE_ACTIVE, active)
+        }
+        runCatching {
+            ctrl.sendCustomCommand(
+                SessionCommand(PlaybackService.ACTION_SET_VIDEO_SURFACE_ACTIVE, Bundle.EMPTY),
+                extras
+            )
+        }
     }
 
     private fun startProgressTicker() {
-        scope.launch {
+        if (progressTickerJob?.isActive == true) return
+        progressTickerJob = scope.launch {
             while (isActive) {
-                if (controller != null) {
+                if (controller != null && isUiVisible) {
                     updateSnapshot()
                 }
-                delay(400L)
+                delay(500L)
             }
         }
+    }
+
+    private fun stopProgressTicker() {
+        progressTickerJob?.cancel()
+        progressTickerJob = null
     }
 
     private fun updateSnapshot() {
@@ -250,6 +290,7 @@ class PlaybackManager(private val context: Context) {
     }
 
     fun release() {
+        stopProgressTicker()
         controller?.removeListener(playerListener)
         controller?.release()
         controller = null

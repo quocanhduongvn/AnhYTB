@@ -2,12 +2,12 @@
 
 **AnhYTB** là ứng dụng YouTube Android Native (Kotlin + Jetpack Compose + Media3 ExoPlayer + NewPipeExtractor) thiết kế theo phong cách **AMOLED Đen Tuyền chuẩn YouTube Vanced**, không cần MicroG/GmsCore (siêu tiết kiệm pin, 0% dịch vụ chạy ngầm khi nghỉ) và tối ưu chuyên sâu cho **nghe Audio tắt màn hình**, **tai nghe Bluetooth 1 nút**, **Remote chụp ảnh Bluetooth** và **tiết kiệm 4G**.
 
-## Tải APK Cài Đặt Ngay (v2.4 — Android 8.0+)
+## Tải APK Cài Đặt Ngay (v2.5 — Android 8.0+)
 
-> **[TẢI NGAY AnhYTB-v2.4.apk (16.4 MB)](https://github.com/quocanhduongvn/AnhYTB/raw/main/releases/AnhYTB-v2.4.apk)**
+> **[TẢI NGAY AnhYTB-v2.5.apk (16.4 MB)](https://github.com/quocanhduongvn/AnhYTB/raw/main/releases/AnhYTB-v2.5.apk)**
 
 ### Hướng dẫn cài nhanh trên Android / Xiaomi (MIUI & HyperOS)
-1. Bấm link tải ở trên về điện thoại và chạm vào file **`AnhYTB-v2.4.apk`** để cài đặt.
+1. Bấm link tải ở trên về điện thoại và chạm vào file **`AnhYTB-v2.5.apk`** để cài đặt.
 2. Nếu Google Play Protect hiện cảnh báo: bấm **Chi tiết khác (More details)** → **Vẫn cài đặt (Install anyway)**.
 3. *(Riêng Xiaomi)* Để chạy tắt màn hình không bị hệ thống ngắt nền: nhấn giữ icon **AnhYTB** → **Thông tin ứng dụng** → **Pin (Battery saver)** → chọn **Không hạn chế (No restrictions)**.
 4. Mở app lần đầu, bấm **Cho phép Thông báo** để thanh điều khiển màn hình khóa hoạt động đầy đủ.

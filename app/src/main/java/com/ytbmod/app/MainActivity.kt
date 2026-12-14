@@ -106,6 +106,11 @@ class MainActivity : ComponentActivity() {
         return super.dispatchGenericMotionEvent(ev)
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.playbackManager.setUiForeground(visible = true, inPipMode = isInPipModeState)
+    }
+
     override fun onPause() {
         viewModel.saveCurrentProgressNow()
         super.onPause()
@@ -113,6 +118,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         viewModel.saveCurrentProgressNow()
+        viewModel.playbackManager.setUiForeground(visible = false, inPipMode = isInPipModeState)
         super.onStop()
     }
 
@@ -171,6 +177,7 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipModeState = isInPictureInPictureMode
+        viewModel.playbackManager.setUiForeground(visible = true, inPipMode = isInPictureInPictureMode)
     }
 
     private fun applyFullscreenMode(fullscreen: Boolean) {

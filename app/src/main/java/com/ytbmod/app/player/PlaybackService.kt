@@ -26,11 +26,13 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -72,6 +74,8 @@ class PlaybackService : MediaSessionService() {
         const val ACTION_SEEK_FORWARD = "com.ytbmod.app.ACTION_SEEK_FORWARD"
         const val ACTION_LOAD_STREAM = "com.ytbmod.app.ACTION_LOAD_STREAM"
         const val ACTION_SET_SLEEP_TIMER = "com.ytbmod.app.ACTION_SET_SLEEP_TIMER"
+        const val ACTION_SET_VIDEO_SURFACE_ACTIVE = "com.ytbmod.app.ACTION_SET_VIDEO_SURFACE_ACTIVE"
+        const val EXTRA_VIDEO_SURFACE_ACTIVE = "video_surface_active"
 
         const val EXTRA_VIDEO_URL = "video_url"
         const val EXTRA_AUDIO_URL = "audio_url"
@@ -95,8 +99,8 @@ class PlaybackService : MediaSessionService() {
         private const val WIFI_MIN_BUFFER_MS = 5 * 60 * 1000       // 5 phút
         private const val WIFI_MAX_BUFFER_MS = 10 * 60 * 1000      // 10 phút
         private const val CELLULAR_MAX_BUFFER_US = 150_000_000L    // 2.5 phút trên 4G
-        private const val BUFFER_FOR_PLAYBACK_MS = 500             // 0.5 giây phát ngay
-        private const val BUFFER_AFTER_REBUFFER_MS = 1_000         // 1.0 giây sau khi tua xa
+        private const val BUFFER_FOR_PLAYBACK_MS = 300             // 0.3 giây phát âm thanh gần như tức thì
+        private const val BUFFER_AFTER_REBUFFER_MS = 800           // 0.8 giây sau khi tua xa
         private const val BACK_BUFFER_MS = 2 * 60 * 1000           // Giữ sẵn 2 phút tua lùi
     }
 
@@ -124,7 +128,9 @@ class PlaybackService : MediaSessionService() {
     @Volatile
     private var currentSponsorSegments: List<SponsorSegment> = emptyList()
     private val skippedSponsorUuids = mutableSetOf<String>()
+    private val scheduledSponsorMessages = mutableListOf<PlayerMessage>()
     private var sponsorFetchJob: Job? = null
+    private var isVideoTrackDisabledForBattery: Boolean = false
 
     // Bộ bắt nút Chụp ảnh / Volume của Remote Bluetooth khi tắt màn hình / ở màn hình khóa
     private val volumeGuard = ScreenOffVolumeGuard()
@@ -207,12 +213,16 @@ class PlaybackService : MediaSessionService() {
 
             if (action == Intent.ACTION_SCREEN_OFF) {
                 screenOffPendingUnlock = true
+                // Tắt ngay Video track nếu đang xem HD để GPU/Decoder ngủ hoàn toàn như YouTube Vanced!
+                setVideoTrackDisabledForPowerSave(true)
                 ensureVolumeHeadroomIfScreenOff()
+                attachLockedVolumeObserver()
                 return
             }
 
             if (action == Intent.ACTION_USER_PRESENT) {
                 screenOffPendingUnlock = false
+                detachLockedVolumeObserver()
                 val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                 val cur = audioMgr?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1
                 if (cur >= 0) volumeGuard.syncBaseline(cur)
@@ -310,7 +320,8 @@ class PlaybackService : MediaSessionService() {
             .setLoadControl(NetworkAwareLoadControl())
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            // WAKE_MODE_LOCAL: chỉ giữ CPU mức tối thiểu khi cần, KHÔNG khóa Wi-Fi High-Perf như WAKE_MODE_NETWORK!
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
         sessionPlayer = SeekForwardingPlayer(exoPlayer)
@@ -398,23 +409,49 @@ class PlaybackService : MediaSessionService() {
             )
             volumeReceiverRegistered = true
         }
+    }
 
-        // ContentObserver dự phòng cho một số bản Xiaomi MIUI/HyperOS hạn chế VOLUME_CHANGED_ACTION
-        if (volumeContentObserver == null) {
-            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-                override fun onChange(selfChange: Boolean) {
-                    val mgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-                    val cur = mgr.getStreamVolume(AudioManager.STREAM_MUSIC)
-                    if (cur != volumeGuard.lastKnownVolume) {
-                        handleMusicVolumeChanged(cur)
-                    }
+    /**
+     * Chỉ gắn ContentObserver âm lượng khi màn hình đang tắt/khóa (và gỡ ngay khi mở khóa)
+     * để không bao giờ đánh thức service khi hệ thống đổi độ sáng/pin/thông báo!
+     */
+    private fun attachLockedVolumeObserver() {
+        if (volumeContentObserver != null || !currentSettings.remoteVolumeSeekScreenOff) return
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                if (!isScreenOffOrLocked() || !exoPlayer.isPlaying) return
+                val mgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+                val cur = mgr.getStreamVolume(AudioManager.STREAM_MUSIC)
+                if (cur != volumeGuard.lastKnownVolume) {
+                    handleMusicVolumeChanged(cur)
                 }
             }
-            runCatching {
-                contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, observer)
-                volumeContentObserver = observer
-            }
         }
+        runCatching {
+            contentResolver.registerContentObserver(
+                Settings.System.getUriFor("volume_music_bt_a2dp"),
+                false,
+                observer
+            )
+            contentResolver.registerContentObserver(
+                Settings.System.getUriFor("volume_music_speaker"),
+                false,
+                observer
+            )
+            contentResolver.registerContentObserver(
+                Settings.System.getUriFor("volume_music_headset"),
+                false,
+                observer
+            )
+            volumeContentObserver = observer
+        }
+    }
+
+    private fun detachLockedVolumeObserver() {
+        volumeContentObserver?.let { obs ->
+            runCatching { contentResolver.unregisterContentObserver(obs) }
+        }
+        volumeContentObserver = null
     }
 
     private fun observeUserSettings() {
@@ -430,6 +467,9 @@ class PlaybackService : MediaSessionService() {
                 // Áp dụng Volume Boost (LoudnessEnhancer) realtime
                 applyVolumeBoost(settings.volumeBoostPercent)
 
+                // Bật Hardware Audio Offload (DSP) khi không dùng Boost/SkipSilence -> tiết kiệm pin cực mạnh khi tắt màn hình!
+                updateAudioOffloadPolicy(settings)
+
                 if (stepChanged && ::mediaSession.isInitialized) {
                     mediaSession.setCustomLayout(buildCustomButtons(settings.seekStepSeconds))
                 }
@@ -437,8 +477,44 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun updateAudioOffloadPolicy(settings: UserSettings) {
+        val canOffload = settings.volumeBoostPercent == 0 && !settings.skipSilenceEnabled
+        val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(
+                if (canOffload) TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                else TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+            )
+            .setIsGaplessSupportRequired(false)
+            .setIsSpeedChangeSupportRequired(false)
+            .build()
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setAudioOffloadPreferences(offloadPrefs)
+            .build()
+    }
+
+    private fun setVideoTrackDisabledForPowerSave(disabled: Boolean) {
+        if (isVideoTrackDisabledForBattery == disabled) return
+        isVideoTrackDisabledForBattery = disabled
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disabled)
+            .build()
+    }
+
     private fun applyVolumeBoost(percent: Int) {
         val clamped = percent.coerceIn(0, 100)
+        // Khi Boost = 0%, giải phóng hoàn toàn LoudnessEnhancer để Android đẩy âm thanh xuống chip DSP tiết kiệm pin!
+        if (clamped == 0) {
+            runCatching {
+                loudnessEnhancer?.enabled = false
+                loudnessEnhancer?.release()
+            }
+            loudnessEnhancer = null
+            attachedAudioSessionId = C.AUDIO_SESSION_ID_UNSET
+            return
+        }
+
         val sessionId = exoPlayer.audioSessionId
         if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
 
@@ -449,14 +525,8 @@ class PlaybackService : MediaSessionService() {
                 attachedAudioSessionId = sessionId
             }
             loudnessEnhancer?.let { fx ->
-                if (clamped == 0) {
-                    fx.setTargetGain(0)
-                    fx.enabled = false
-                } else {
-                    // 100% -> +1800 mB (~+18 dB), cực rõ khi nghe ngoài đường với tai nghe 1 bên
-                    fx.setTargetGain(clamped * 18)
-                    fx.enabled = true
-                }
+                fx.setTargetGain(clamped * 18)
+                fx.enabled = true
             }
         }
     }
@@ -537,42 +607,56 @@ class PlaybackService : MediaSessionService() {
             }
         })
 
-        // Lưu mốc tiến độ mỗi 5 giây khi đang phát
+        // Lưu mốc tiến độ định kỳ mỗi 30 giây khi đang phát (giảm 6 lần ghi flash so với 5s; vẫn lưu ngay khi Pause/Tua/Tắt app!)
         serviceScope.launch {
             while (isActive) {
-                delay(5_000L)
+                delay(30_000L)
                 if (exoPlayer.isPlaying) {
                     persistCurrentPositionAsync()
                 }
             }
         }
+    }
 
-        // Giám sát SponsorBlock mỗi 450ms khi đang phát (hoạt động cả lúc tắt màn hình!)
-        serviceScope.launch {
-            while (isActive) {
-                delay(450L)
-                if (exoPlayer.isPlaying && currentSettings.sponsorBlockEnabled && currentSponsorSegments.isNotEmpty()) {
-                    val pos = exoPlayer.currentPosition
-                    val hit = SponsorBlockRepository.findSegmentToSkip(
-                        positionMs = pos,
-                        segments = currentSponsorSegments,
-                        alreadySkippedUuids = skippedSponsorUuids
-                    )
-                    if (hit != null) {
-                        skippedSponsorUuids.add(hit.uuid)
-                        exoPlayer.seekTo(hit.endMs)
-                        if (currentSettings.beepOnSeek) beepFeedback.playSeekTone(true)
-                        val skippedSec = ((hit.endMs - hit.startMs) / 1000L).coerceAtLeast(1L)
-                        val label = SponsorBlockRepository.categoryLabelVi(hit.category)
-                        HeadsetEventBus.emitSeekNotice("SponsorBlock: Bỏ qua $label (+${skippedSec}s)")
-                    }
+    private fun clearScheduledSponsorMessages() {
+        scheduledSponsorMessages.forEach { msg ->
+            runCatching { msg.cancel() }
+        }
+        scheduledSponsorMessages.clear()
+    }
+
+    /**
+     * Hẹn chính xác từng đoạn SponsorBlock bằng ExoPlayer.createMessage() (0 vòng lặp polling -> siêu tiết kiệm pin!).
+     */
+    private fun scheduleSponsorBlockMessages(segments: List<SponsorSegment>) {
+        clearScheduledSponsorMessages()
+        if (!currentSettings.sponsorBlockEnabled || segments.isEmpty()) return
+
+        segments.forEach { seg ->
+            val msg = exoPlayer.createMessage { _, _ ->
+                if (!currentSettings.sponsorBlockEnabled) return@createMessage
+                if (seg.uuid in skippedSponsorUuids) return@createMessage
+                val pos = exoPlayer.currentPosition
+                if (pos >= (seg.startMs - 1_500L) && pos < (seg.endMs - 600L)) {
+                    skippedSponsorUuids.add(seg.uuid)
+                    exoPlayer.seekTo(seg.endMs)
+                    if (currentSettings.beepOnSeek) beepFeedback.playSeekTone(true)
+                    val skippedSec = ((seg.endMs - seg.startMs) / 1000L).coerceAtLeast(1L)
+                    val label = SponsorBlockRepository.categoryLabelVi(seg.category)
+                    HeadsetEventBus.emitSeekNotice("SponsorBlock: Bỏ qua $label (+${skippedSec}s)")
                 }
             }
+                .setLooper(Looper.getMainLooper())
+                .setPosition(seg.startMs.coerceAtLeast(0L))
+                .setDeleteAfterDelivery(false)
+                .send()
+            scheduledSponsorMessages.add(msg)
         }
     }
 
     private fun fetchSponsorBlockForVideo(videoId: String, isLive: Boolean) {
         sponsorFetchJob?.cancel()
+        clearScheduledSponsorMessages()
         currentSponsorSegments = emptyList()
         skippedSponsorUuids.clear()
         PlaybackEventBus.updateSponsorSegments(emptyList())
@@ -580,10 +664,13 @@ class PlaybackService : MediaSessionService() {
         if (videoId.isBlank() || isLive || !currentSettings.sponsorBlockEnabled) return
 
         sponsorFetchJob = serviceScope.launch {
+            // Nhường 700ms đầu 100% băng thông cho ExoPlayer khởi phát video tức thì!
+            delay(700L)
             val segments = YtbModApp.instance.sponsorBlockRepository.getSegments(videoId)
             if (activeVideoId == videoId) {
                 currentSponsorSegments = segments
                 PlaybackEventBus.updateSponsorSegments(segments)
+                scheduleSponsorBlockMessages(segments)
             }
         }
     }
@@ -760,6 +847,7 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(ACTION_SEEK_FORWARD, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_LOAD_STREAM, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_SET_SLEEP_TIMER, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_SET_VIDEO_SURFACE_ACTIVE, Bundle.EMPTY))
                 .build()
             val playerCommands = baseResult.availablePlayerCommands.buildUpon()
                 .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
@@ -801,6 +889,10 @@ class PlaybackService : MediaSessionService() {
                         minutes == -1 -> sleepTimerController.setStopAtEndOfVideo()
                         else -> sleepTimerController.cancel(restoreVolume = true)
                     }
+                }
+                ACTION_SET_VIDEO_SURFACE_ACTIVE -> {
+                    val active = args.getBoolean(EXTRA_VIDEO_SURFACE_ACTIVE, true)
+                    setVideoTrackDisabledForPowerSave(!active)
                 }
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -853,6 +945,7 @@ class PlaybackService : MediaSessionService() {
         }
         volumeContentObserver = null
         persistCurrentPositionBlocking()
+        clearScheduledSponsorMessages()
         sleepTimerController.cancel(restoreVolume = false)
         sponsorFetchJob?.cancel()
         runCatching { loudnessEnhancer?.release() }
