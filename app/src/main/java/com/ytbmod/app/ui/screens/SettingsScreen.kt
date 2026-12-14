@@ -83,6 +83,10 @@ fun SettingsScreen(
     onSetRemoteVolumeSeekScreenOff: (Boolean) -> Unit,
     onSetRemoteOnlyExternalDevice: (Boolean) -> Unit,
     onSetRemoteScreenOffDoubleTap: (Boolean) -> Unit,
+    onSetHideLiveStreamsOnHome: (Boolean) -> Unit,
+    onSetHideSportsOnHome: (Boolean) -> Unit,
+    onSetHideShortsOnHome: (Boolean) -> Unit,
+    onSetShowDislikeCount: (Boolean) -> Unit,
     onClearMediaCache: () -> Unit,
     onClearLogs: () -> Unit
 ) {
@@ -257,6 +261,97 @@ fun SettingsScreen(
                     TextButton(onClick = onClearMediaCache) {
                         Text("Dọn cache", color = VancedColors.Red, fontWeight = FontWeight.Bold)
                     }
+                }
+            }
+        }
+
+        // 0.3 Clean Home Feed Filters (Hide Live, Sports, Shorts + Return YouTube Dislike)
+        item {
+            SettingsCard(title = "Lọc Trang chủ sạch & Dành cho bạn") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Ẩn đề xuất Livestream", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Không hiện các luồng phát trực tiếp ở Trang chủ và mục Dành cho bạn.",
+                            color = VancedColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = settings.hideLiveStreamsOnHome,
+                        onCheckedChange = onSetHideLiveStreamsOnHome,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = VancedColors.Red)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Ẩn đề xuất Thể thao / Bóng đá", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Loại bỏ tin thể thao, highlights bóng đá khỏi Trang chủ để tập trung đúng chủ đề bạn xem.",
+                            color = VancedColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = settings.hideSportsOnHome,
+                        onCheckedChange = onSetHideSportsOnHome,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = VancedColors.Red)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Ẩn video ngắn Shorts (< 60 giây)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Ưu tiên hiển thị video dài chất lượng phù hợp để nghe tắt màn hình.",
+                            color = VancedColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = settings.hideShortsOnHome,
+                        onCheckedChange = onSetHideShortsOnHome,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = VancedColors.Red)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Hiện số lượt Dislike (Return YouTube Dislike)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Hiển thị số lượt không thích giống YouTube Vanced.",
+                            color = VancedColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = settings.showDislikeCount,
+                        onCheckedChange = onSetShowDislikeCount,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = VancedColors.Red)
+                    )
                 }
             }
         }

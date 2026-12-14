@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.ListAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.ytbmod.app.data.FormatUtils
 import com.ytbmod.app.data.SubtitleOption
 import com.ytbmod.app.data.UserSettings
+import com.ytbmod.app.data.VideoChapter
 import com.ytbmod.app.data.VideoDetails
 import com.ytbmod.app.data.VideoItem
 import com.ytbmod.app.player.SleepTimerState
@@ -590,6 +592,87 @@ fun OfflineDownloadSheet(
                                 fontSize = 12.sp
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChaptersBottomSheet(
+    chapters: List<VideoChapter>,
+    currentPositionMs: Long,
+    onSelectChapter: (VideoChapter) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val curSec = (currentPositionMs / 1000L).toInt()
+    val activeIdx = chapters.indexOfLast { it.startSeconds <= curSec }.coerceAtLeast(0)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = VancedColors.Surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(bottom = 24.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.ListAlt, null, tint = VancedColors.Red, modifier = Modifier.size(22.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Mục lục chương (${chapters.size})",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = VancedColors.Divider)
+
+            LazyColumn(
+                modifier = Modifier.height(340.dp),
+                contentPadding = PaddingValues(vertical = 8.dp)
+            ) {
+                itemsIndexed(chapters) { index, ch ->
+                    val isCurrent = index == activeIdx
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isCurrent) VancedColors.Red.copy(alpha = 0.15f) else Color.Transparent)
+                            .clickable {
+                                onSelectChapter(ch)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = if (isCurrent) VancedColors.Red else VancedColors.Elevated,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = FormatUtils.formatDuration(ch.startSeconds.toLong()),
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = ch.title,
+                            color = if (isCurrent) Color.White else VancedColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }

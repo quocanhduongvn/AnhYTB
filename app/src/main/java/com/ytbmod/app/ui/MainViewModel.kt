@@ -7,6 +7,7 @@ import com.ytbmod.app.YtbModApp
 import com.ytbmod.app.data.ChannelDetails
 import com.ytbmod.app.data.CommentsPage
 import com.ytbmod.app.data.DownloadTaskState
+import com.ytbmod.app.data.FeedPersonalizer
 import com.ytbmod.app.data.HeadsetMode
 import com.ytbmod.app.data.OfflineMediaItem
 import com.ytbmod.app.data.SavedPlaylist
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -93,7 +95,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedTab = MutableStateFlow(MainTab.HOME)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
 
-    private val _selectedCategory = MutableStateFlow("Thịnh hành")
+    private val _selectedCategory = MutableStateFlow("Dành cho bạn")
     val selectedCategory: StateFlow<String> = _selectedCategory.asStateFlow()
 
     private val _feedVideos = MutableStateFlow<List<VideoItem>>(emptyList())
@@ -143,6 +145,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoadingComments = MutableStateFlow(false)
     val isLoadingComments: StateFlow<Boolean> = _isLoadingComments.asStateFlow()
 
+    private val _currentDislikeCount = MutableStateFlow(-1L)
+    val currentDislikeCount: StateFlow<Long> = _currentDislikeCount.asStateFlow()
+
     // Subscription feed
     private val _subscriptionVideos = MutableStateFlow<List<VideoItem>>(emptyList())
     val subscriptionVideos: StateFlow<List<VideoItem>> = _subscriptionVideos.asStateFlow()
@@ -185,7 +190,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         refreshCacheSize()
-        loadHomeCategory("Thịnh hành")
+        loadHomeCategory("Dành cho bạn")
     }
 
     private fun handleTrackEnded() {
@@ -296,18 +301,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isLoadingFeed.value = true
             _feedError.value = null
+            val st = localRepo.settingsFlow.first()
+
+            if (category == "Dành cho bạn") {
+                val result = runCatching { buildForYouFeed(st) }
+                result.onSuccess { videos ->
+                    _feedVideos.value = videos
+                }.onFailure { err ->
+                    _feedError.value = err.message ?: "Không thể tải danh sách đề xuất. Kiểm tra mạng và thử lại."
+                }
+                _isLoadingFeed.value = false
+                return@launch
+            }
+
             val result = if (category == "Thịnh hành") {
                 ytRepo.getTrendingVideos()
             } else {
                 ytRepo.searchVideos(category)
             }
             result.onSuccess { videos ->
-                _feedVideos.value = videos
+                _feedVideos.value = FeedPersonalizer.filterVideos(
+                    videos = videos,
+                    hideLive = st.hideLiveStreamsOnHome,
+                    hideSports = st.hideSportsOnHome,
+                    hideShorts = st.hideShortsOnHome
+                )
             }.onFailure { err ->
                 _feedError.value = err.message ?: "Không thể tải danh sách video. Kiểm tra mạng và thử lại."
             }
             _isLoadingFeed.value = false
         }
+    }
+
+    /**
+     * Xây dựng Trang chủ "Dành cho bạn" hoàn toàn cục bộ:
+     * Kết hợp song song từ: Kênh đã đăng ký + Kênh xem gần đây + Video liên quan cùng gu + Từ khóa bạn hay tìm,
+     * đồng thời lọc sạch Livestream, Thể thao và Shorts ngắn.
+     */
+    private suspend fun buildForYouFeed(st: UserSettings): List<VideoItem> = coroutineScope {
+        val subs = localRepo.subscriptionsFlow.first()
+        val history = localRepo.watchHistoryFlow.first()
+        val searches = localRepo.searchHistoryFlow.first()
+        val savedRelated = localRepo.recentRelatedFeedFlow.first()
+
+        val watchedIds = history.map { YouTubeRepository.extractVideoId(it.url) }.toSet()
+
+        // Gom các kênh ưu tiên: kênh đã đăng ký + kênh xuất hiện nhiều trong lịch sử xem
+        val historyChannelUrls = history
+            .mapNotNull { it.uploaderUrl.takeIf { u -> u.isNotBlank() } }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+
+        val targetChannelUrls = (subs.map { it.url } + historyChannelUrls)
+            .distinct()
+            .take(5)
+
+        val channelTasks = targetChannelUrls.map { chUrl ->
+            async {
+                ytRepo.getChannelLatestVideos(chUrl).getOrDefault(emptyList()).take(6)
+            }
+        }
+
+        // Lấy thêm 2 chủ đề từ lịch sử tìm kiếm gần nhất của người dùng
+        val topicQueries = searches.take(2)
+        val topicTasks = topicQueries.map { q ->
+            async {
+                ytRepo.searchVideos(q).getOrDefault(emptyList()).take(8)
+            }
+        }
+
+        val dynamicSources = mutableListOf<List<VideoItem>>()
+        if (savedRelated.isNotEmpty()) {
+            dynamicSources.add(savedRelated)
+        }
+        dynamicSources.addAll(channelTasks.awaitAll())
+        dynamicSources.addAll(topicTasks.awaitAll())
+
+        var merged = FeedPersonalizer.buildPersonalizedForYouFeed(
+            sources = dynamicSources,
+            watchedVideoIds = watchedIds,
+            hideLive = st.hideLiveStreamsOnHome,
+            hideSports = st.hideSportsOnHome,
+            hideShorts = st.hideShortsOnHome,
+            limit = 50
+        )
+
+        // Nếu mới cài app (chưa xem/tìm/đăng ký kênh nào) -> dùng nguồn tổng hợp sạch làm khởi điểm
+        if (merged.size < 8) {
+            val fallbackNews = async { ytRepo.searchVideos("Tin tức phân tích thời sự podcast").getOrDefault(emptyList()) }
+            val fallbackTrending = async { ytRepo.getTrendingVideos().getOrDefault(emptyList()) }
+            merged = FeedPersonalizer.buildPersonalizedForYouFeed(
+                sources = listOf(merged, fallbackNews.await(), fallbackTrending.await()),
+                watchedVideoIds = watchedIds,
+                hideLive = st.hideLiveStreamsOnHome,
+                hideSports = st.hideSportsOnHome,
+                hideShorts = st.hideShortsOnHome,
+                limit = 50
+            )
+        }
+
+        merged
     }
 
     fun openSearch() {
@@ -382,6 +478,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isLoadingVideo.value = true
         _videoError.value = null
         _commentsPage.value = null
+        _currentDislikeCount.value = -1L
 
         val preferAudio = audioOnlyOverride ?: settings.value.audioFirstDefault
 
@@ -424,6 +521,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
                 loadComments(details.url)
+                loadDislikeCount(details.videoId)
+
+                // Lưu lại video liên quan cùng gu (đã lọc sạch Live/Thể thao/Shorts) để nuôi Trang chủ "Dành cho bạn"!
+                val cleanRelated = FeedPersonalizer.filterVideos(
+                    videos = details.relatedVideos,
+                    hideLive = settings.value.hideLiveStreamsOnHome,
+                    hideSports = settings.value.hideSportsOnHome,
+                    hideShorts = settings.value.hideShortsOnHome
+                )
+                if (cleanRelated.isNotEmpty()) {
+                    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        localRepo.saveRecentRelatedVideos(cleanRelated)
+                    }
+                }
+
                 // Tự động nạp trước ngầm video tiếp theo khi dùng Wi-Fi (hoặc tắt tiết kiệm 4G)
                 val on4G = com.ytbmod.app.data.NetworkHelper.isOnCellularOrMetered(app)
                 val shouldPrefetch = !(on4G && settings.value.dataSaver4G)
@@ -473,6 +585,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess { _commentsPage.value = it }
                 .onFailure { _commentsPage.value = CommentsPage(0, emptyList()) }
             _isLoadingComments.value = false
+        }
+    }
+
+    private fun loadDislikeCount(videoId: String) {
+        if (!settings.value.showDislikeCount || videoId.isBlank()) {
+            _currentDislikeCount.value = -1L
+            return
+        }
+        viewModelScope.launch {
+            delay(800L)
+            val dislikes = ytRepo.getDislikeCount(videoId)
+            if (playbackState.value.currentVideo?.videoId == videoId) {
+                _currentDislikeCount.value = dislikes
+            }
         }
     }
 
@@ -625,6 +751,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isLoadingVideo.value = false
         _videoError.value = null
         _commentsPage.value = null
+        _currentDislikeCount.value = -1L
 
         val localUri = android.net.Uri.fromFile(file).toString()
         val opt = VideoStreamOption(
@@ -875,6 +1002,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (enabled) "Tắt màn hình: Bấm 1 lần = Âm lượng · Bấm nhanh 2 lần = Tua ±${settings.value.seekStepSeconds}s"
                 else "Tắt màn hình: Bấm 1 lần nút Chụp ảnh trên Remote = Tua ngay"
             )
+        }
+    }
+
+    fun setHideLiveStreamsOnHome(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateHideLiveStreamsOnHome(enabled)
+            loadHomeCategory(_selectedCategory.value)
+        }
+    }
+
+    fun setHideSportsOnHome(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateHideSportsOnHome(enabled)
+            loadHomeCategory(_selectedCategory.value)
+        }
+    }
+
+    fun setHideShortsOnHome(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateHideShortsOnHome(enabled)
+            loadHomeCategory(_selectedCategory.value)
+        }
+    }
+
+    fun setShowDislikeCount(enabled: Boolean) {
+        viewModelScope.launch {
+            localRepo.updateShowDislikeCount(enabled)
+            if (!enabled) _currentDislikeCount.value = -1L
         }
     }
 

@@ -45,6 +45,10 @@ class LocalLibraryRepository(private val context: Context) {
         val REMOTE_VOLUME_SCREEN_OFF = booleanPreferencesKey("remote_volume_screen_off")
         val REMOTE_ONLY_EXTERNAL = booleanPreferencesKey("remote_only_external")
         val REMOTE_SCREEN_OFF_DOUBLE_TAP = booleanPreferencesKey("remote_screen_off_double_tap")
+        val HIDE_LIVE_HOME = booleanPreferencesKey("hide_live_home")
+        val HIDE_SPORTS_HOME = booleanPreferencesKey("hide_sports_home")
+        val HIDE_SHORTS_HOME = booleanPreferencesKey("hide_shorts_home")
+        val SHOW_DISLIKE_COUNT = booleanPreferencesKey("show_dislike_count")
         val PREFERRED_QUALITY = intPreferencesKey("preferred_quality")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
 
@@ -54,6 +58,7 @@ class LocalLibraryRepository(private val context: Context) {
         val PLAYLISTS = stringPreferencesKey("playlists_json")
         val VIDEO_PROGRESS = stringPreferencesKey("video_progress_json")
         val OFFLINE_ITEMS = stringPreferencesKey("offline_items_json")
+        val RECENT_RELATED_FEED = stringPreferencesKey("recent_related_feed_json")
     }
 
     val settingsFlow: Flow<UserSettings> = context.ytbDataStore.data.map { prefs ->
@@ -79,6 +84,10 @@ class LocalLibraryRepository(private val context: Context) {
             remoteVolumeSeekScreenOff = prefs[Keys.REMOTE_VOLUME_SCREEN_OFF] ?: true,
             remoteOnlyExternalDevice = prefs[Keys.REMOTE_ONLY_EXTERNAL] ?: false,
             remoteScreenOffDoubleTap = prefs[Keys.REMOTE_SCREEN_OFF_DOUBLE_TAP] ?: false,
+            hideLiveStreamsOnHome = prefs[Keys.HIDE_LIVE_HOME] ?: true,
+            hideSportsOnHome = prefs[Keys.HIDE_SPORTS_HOME] ?: true,
+            hideShortsOnHome = prefs[Keys.HIDE_SHORTS_HOME] ?: true,
+            showDislikeCount = prefs[Keys.SHOW_DISLIKE_COUNT] ?: true,
             preferredQualityHeight = prefs[Keys.PREFERRED_QUALITY] ?: 720,
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f
         )
@@ -117,6 +126,24 @@ class LocalLibraryRepository(private val context: Context) {
 
     val offlineItemsFlow: Flow<List<OfflineMediaItem>> = context.ytbDataStore.data.map { prefs ->
         decodeList<OfflineMediaItem>(prefs[Keys.OFFLINE_ITEMS])
+    }
+
+    val recentRelatedFeedFlow: Flow<List<VideoItem>> = context.ytbDataStore.data.map { prefs ->
+        decodeList<VideoItem>(prefs[Keys.RECENT_RELATED_FEED])
+    }
+
+    suspend fun saveRecentRelatedVideos(videos: List<VideoItem>) {
+        if (videos.isEmpty()) return
+        context.ytbDataStore.edit { prefs ->
+            val current = decodeList<VideoItem>(prefs[Keys.RECENT_RELATED_FEED]).toMutableList()
+            val existingIds = current.map { YouTubeRepository.extractVideoId(it.url) }.toMutableSet()
+            val fresh = videos.take(12).filter { v ->
+                val id = YouTubeRepository.extractVideoId(v.url)
+                existingIds.add(id)
+            }
+            val merged = (fresh + current).take(40)
+            prefs[Keys.RECENT_RELATED_FEED] = json.encodeToString(merged)
+        }
     }
 
     suspend fun addOfflineItem(item: OfflineMediaItem) {
@@ -248,6 +275,22 @@ class LocalLibraryRepository(private val context: Context) {
 
     suspend fun updateRemoteScreenOffDoubleTap(enabled: Boolean) {
         context.ytbDataStore.edit { it[Keys.REMOTE_SCREEN_OFF_DOUBLE_TAP] = enabled }
+    }
+
+    suspend fun updateHideLiveStreamsOnHome(enabled: Boolean) {
+        context.ytbDataStore.edit { it[Keys.HIDE_LIVE_HOME] = enabled }
+    }
+
+    suspend fun updateHideSportsOnHome(enabled: Boolean) {
+        context.ytbDataStore.edit { it[Keys.HIDE_SPORTS_HOME] = enabled }
+    }
+
+    suspend fun updateHideShortsOnHome(enabled: Boolean) {
+        context.ytbDataStore.edit { it[Keys.HIDE_SHORTS_HOME] = enabled }
+    }
+
+    suspend fun updateShowDislikeCount(enabled: Boolean) {
+        context.ytbDataStore.edit { it[Keys.SHOW_DISLIKE_COUNT] = enabled }
     }
 
     suspend fun updatePreferredQuality(height: Int) {

@@ -64,13 +64,14 @@ import com.ytbmod.app.ui.components.computeWatchedFraction
 import com.ytbmod.app.ui.theme.VancedColors
 
 private val HOME_CATEGORIES = listOf(
-    "Thịnh hành",
+    "Dành cho bạn",
     "Tin tức Việt Nam",
-    "Nhạc trẻ",
+    "Phân tích thời sự",
     "Podcast",
     "Công nghệ",
-    "Thể thao",
-    "Phim tài liệu"
+    "Phim tài liệu",
+    "Nhạc trẻ",
+    "Thịnh hành"
 )
 
 @Composable

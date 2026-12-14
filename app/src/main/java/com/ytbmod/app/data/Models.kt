@@ -42,6 +42,10 @@ data class UserSettings(
     val remoteVolumeSeekScreenOff: Boolean = true,
     val remoteOnlyExternalDevice: Boolean = false,
     val remoteScreenOffDoubleTap: Boolean = false,
+    val hideLiveStreamsOnHome: Boolean = true,
+    val hideSportsOnHome: Boolean = true,
+    val hideShortsOnHome: Boolean = true,
+    val showDislikeCount: Boolean = true,
     val preferredQualityHeight: Int = 720,
     val playbackSpeed: Float = 1.0f
 )
@@ -98,6 +102,11 @@ data class OfflineMediaItem(
     val downloadedAtMs: Long = 0L
 )
 
+data class VideoChapter(
+    val title: String,
+    val startSeconds: Int
+)
+
 data class VideoDetails(
     val url: String,
     val videoId: String = "",
@@ -117,6 +126,7 @@ data class VideoDetails(
     val bestAudioUrl: String?,
     val streamOptions: List<VideoStreamOption>,
     val subtitles: List<SubtitleOption> = emptyList(),
+    val chapters: List<VideoChapter> = emptyList(),
     val relatedVideos: List<VideoItem>,
     val isOffline: Boolean = false
 )

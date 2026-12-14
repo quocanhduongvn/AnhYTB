@@ -228,6 +228,7 @@ private fun YtbModRoot(
     val videoError by viewModel.videoError.collectAsState()
     val commentsPage by viewModel.commentsPage.collectAsState()
     val isLoadingComments by viewModel.isLoadingComments.collectAsState()
+    val currentDislikeCount by viewModel.currentDislikeCount.collectAsState()
 
     val settings by viewModel.settings.collectAsState()
     val watchHistory by viewModel.watchHistory.collectAsState()
@@ -313,6 +314,7 @@ private fun YtbModRoot(
                 isSubscribed = isSubscribed,
                 commentsPage = commentsPage,
                 isLoadingComments = isLoadingComments,
+                dislikeCount = currentDislikeCount,
                 playlists = playlists,
                 videoProgressMap = videoProgressMap,
                 onMinimize = { viewModel.minimizePlayer() },
@@ -495,6 +497,10 @@ private fun YtbModRoot(
                         onSetRemoteVolumeSeekScreenOff = { viewModel.setRemoteVolumeSeekScreenOff(it) },
                         onSetRemoteOnlyExternalDevice = { viewModel.setRemoteOnlyExternalDevice(it) },
                         onSetRemoteScreenOffDoubleTap = { viewModel.setRemoteScreenOffDoubleTap(it) },
+                        onSetHideLiveStreamsOnHome = { viewModel.setHideLiveStreamsOnHome(it) },
+                        onSetHideSportsOnHome = { viewModel.setHideSportsOnHome(it) },
+                        onSetHideShortsOnHome = { viewModel.setHideShortsOnHome(it) },
+                        onSetShowDislikeCount = { viewModel.setShowDislikeCount(it) },
                         onClearMediaCache = { viewModel.clearMediaCache() },
                         onClearLogs = { viewModel.clearHeadsetLogs() }
                     )

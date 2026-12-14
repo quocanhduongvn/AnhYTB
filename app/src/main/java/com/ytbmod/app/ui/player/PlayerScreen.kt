@@ -54,6 +54,9 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.ListAlt
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
@@ -169,6 +172,8 @@ fun VideoSurfaceBox(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var controlsVisible by remember { mutableStateOf(true) }
+    var isTouchLocked by remember { mutableStateOf(false) }
+    var showUnlockPill by remember { mutableStateOf(false) }
     var doubleTapIndicator by remember { mutableStateOf<String?>(null) }
     var isHolding3x by remember { mutableStateOf(false) }
     var speedBeforeHold by remember { mutableFloatStateOf(1.0f) }
@@ -203,6 +208,20 @@ fun VideoSurfaceBox(
         }
     }
 
+    LaunchedEffect(isFullscreen) {
+        if (!isFullscreen) {
+            isTouchLocked = false
+            showUnlockPill = false
+        }
+    }
+
+    LaunchedEffect(showUnlockPill) {
+        if (showUnlockPill) {
+            delay(2500L)
+            showUnlockPill = false
+        }
+    }
+
     LaunchedEffect(controlsVisible, playbackState.isPlaying) {
         if (controlsVisible && playbackState.isPlaying) {
             delay(3200L)
@@ -227,13 +246,18 @@ fun VideoSurfaceBox(
     Box(
         modifier = modifier
             .background(Color.Black)
-            .pointerInput(settings.seekStepSeconds, isInPipMode) {
+            .pointerInput(settings.seekStepSeconds, isInPipMode, isTouchLocked) {
                 detectTapGestures(
                     onTap = {
-                        if (!isInPipMode) controlsVisible = !controlsVisible
+                        if (isInPipMode) return@detectTapGestures
+                        if (isTouchLocked) {
+                            showUnlockPill = !showUnlockPill
+                        } else {
+                            controlsVisible = !controlsVisible
+                        }
                     },
                     onDoubleTap = { offset ->
-                        if (isInPipMode) return@detectTapGestures
+                        if (isInPipMode || isTouchLocked) return@detectTapGestures
                         val step = settings.seekStepSeconds
                         if (offset.x < size.width / 2f) {
                             onSeekBySeconds(-step)
@@ -244,7 +268,7 @@ fun VideoSurfaceBox(
                         }
                     },
                     onLongPress = {
-                        if (!isInPipMode && !isHolding3x && activeSwipeType == FullscreenSwipeType.NONE) {
+                        if (!isInPipMode && !isTouchLocked && !isHolding3x && activeSwipeType == FullscreenSwipeType.NONE) {
                             speedBeforeHold = latestSpeed
                             isHolding3x = true
                             controlsVisible = false
@@ -265,7 +289,7 @@ fun VideoSurfaceBox(
                 )
             }
             .then(
-                if (isFullscreen && !isInPipMode) {
+                if (isFullscreen && !isInPipMode && !isTouchLocked) {
                     Modifier.pointerInput(isFullscreen) {
                         var startX = 0f
                         detectDragGestures(
@@ -687,9 +711,39 @@ fun VideoSurfaceBox(
             }
         }
 
-        // Controls Overlay (hidden in PiP mode)
+        // Nút mở khóa cảm ứng khi đang bật Khóa màn hình (Screen Lock) ở chế độ Toàn màn hình
         AnimatedVisibility(
-            visible = controlsVisible && !isInPipMode,
+            visible = isTouchLocked && showUnlockPill && !isInPipMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 26.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color.Black.copy(alpha = 0.82f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
+                modifier = Modifier.clickable {
+                    isTouchLocked = false
+                    showUnlockPill = false
+                    controlsVisible = true
+                }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.LockOpen, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Chạm để mở khóa màn hình", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // Controls Overlay (hidden in PiP mode or when touch locked)
+        AnimatedVisibility(
+            visible = controlsVisible && !isInPipMode && !isTouchLocked,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -749,6 +803,24 @@ fun VideoSurfaceBox(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Nút Khóa cảm ứng chống bấm nhầm khi xem Toàn màn hình (giống Vanced)
+                        if (isFullscreen) {
+                            IconButton(
+                                onClick = {
+                                    isTouchLocked = true
+                                    controlsVisible = false
+                                    showUnlockPill = true
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Khóa màn hình cảm ứng",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                         // Nút bật/chọn phụ đề CC
                         if (playbackState.currentVideo?.subtitles?.isNotEmpty() == true) {
                             IconButton(
@@ -988,6 +1060,7 @@ fun VancedPlayerScreen(
     isSubscribed: Boolean,
     commentsPage: CommentsPage?,
     isLoadingComments: Boolean,
+    dislikeCount: Long,
     playlists: List<SavedPlaylist>,
     videoProgressMap: Map<String, Long>,
     onMinimize: () -> Unit,
@@ -1032,6 +1105,7 @@ fun VancedPlayerScreen(
     var showSubtitleSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showDownloadSheet by remember { mutableStateOf(false) }
+    var showChaptersSheet by remember { mutableStateOf(false) }
     var showSeekPanel by remember { mutableStateOf(true) }
 
     // Nếu đang ở chế độ Fullscreen hoặc Picture-in-Picture -> chỉ hiển thị khung video sạch đẹp
@@ -1226,11 +1300,53 @@ fun VancedPlayerScreen(
                                         )
                                     }
                                 }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.ThumbDownOffAlt,
+                                        contentDescription = "Không thích",
+                                        tint = VancedColors.TextPrimary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    if (settings.showDislikeCount && dislikeCount >= 0L) {
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = FormatUtils.formatCountVi(dislikeCount),
+                                            color = VancedColors.TextSecondary,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Hiện tên Chương đang nghe (nếu video có mục lục Chapters)
+                        if (details.chapters.isNotEmpty()) {
+                            val curSec = (playbackState.currentPositionMs / 1000L).toInt()
+                            val curChap = details.chapters.lastOrNull { it.startSeconds <= curSec }
+                                ?: details.chapters.first()
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(VancedColors.Card)
+                                    .clickable { showChaptersSheet = true }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Default.ThumbDownOffAlt,
-                                    contentDescription = "Không thích",
-                                    tint = VancedColors.TextPrimary,
-                                    modifier = Modifier.size(19.dp)
+                                    imageVector = Icons.Default.ListAlt,
+                                    contentDescription = null,
+                                    tint = VancedColors.Red,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "${FormatUtils.formatDuration(curChap.startSeconds.toLong())} · ${curChap.title}",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                             }
                         }
@@ -1345,6 +1461,14 @@ fun VancedPlayerScreen(
                             active = settings.repeatOne,
                             onClick = { onSetRepeatOne(!settings.repeatOne) }
                         )
+                        if (details.chapters.isNotEmpty()) {
+                            ToolPillChip(
+                                icon = Icons.Default.ListAlt,
+                                label = "Chương (${details.chapters.size})",
+                                active = false,
+                                onClick = { showChaptersSheet = true }
+                            )
+                        }
                         if (details.subtitles.isNotEmpty()) {
                             ToolPillChip(
                                 icon = Icons.Default.ClosedCaption,
@@ -1584,6 +1708,15 @@ fun VancedPlayerScreen(
             onDownloadAudio = { onDownloadCurrent(true) },
             onDownloadVideo = { onDownloadCurrent(false) },
             onDismiss = { showDownloadSheet = false }
+        )
+    }
+
+    if (showChaptersSheet && currentDetails != null && currentDetails.chapters.isNotEmpty()) {
+        ChaptersBottomSheet(
+            chapters = currentDetails.chapters,
+            currentPositionMs = playbackState.currentPositionMs,
+            onSelectChapter = { ch -> onSeekTo(ch.startSeconds * 1000L) },
+            onDismiss = { showChaptersSheet = false }
         )
     }
 
