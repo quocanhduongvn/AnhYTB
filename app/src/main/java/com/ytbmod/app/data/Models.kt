@@ -152,6 +152,25 @@ data class SubscribedChannel(
     val subscriberCount: Long = -1L
 )
 
+data class RemotePlaylistItem(
+    val url: String,
+    val name: String,
+    val uploaderName: String = "",
+    val thumbnailUrl: String = "",
+    val streamCount: Long = -1L
+)
+
+data class RemotePlaylistDetails(
+    val url: String,
+    val name: String,
+    val uploaderName: String = "",
+    val uploaderUrl: String = "",
+    val uploaderAvatarUrl: String = "",
+    val thumbnailUrl: String = "",
+    val streamCount: Long = -1L,
+    val videos: List<VideoItem> = emptyList()
+)
+
 data class ChannelDetails(
     val url: String,
     val name: String,
@@ -159,7 +178,8 @@ data class ChannelDetails(
     val bannerUrl: String = "",
     val subscriberCount: Long = -1L,
     val description: String = "",
-    val videos: List<VideoItem> = emptyList()
+    val videos: List<VideoItem> = emptyList(),
+    val playlists: List<RemotePlaylistItem> = emptyList()
 )
 
 @Serializable

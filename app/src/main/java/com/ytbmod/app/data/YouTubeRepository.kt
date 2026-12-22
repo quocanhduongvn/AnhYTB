@@ -1,6 +1,8 @@
 package com.ytbmod.app.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -16,6 +18,8 @@ import org.schabi.newpipe.extractor.comments.CommentsInfoItem
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -65,9 +69,20 @@ class YouTubeRepository {
             RegexOption.IGNORE_CASE
         )
 
+        private val YOUTUBE_PLAYLIST_URL_REGEX = Regex(
+            "(https?://)?(www\\.|m\\.)?youtube\\.com/playlist\\?list=[\\w\\-?&=+%#/]+",
+            RegexOption.IGNORE_CASE
+        )
+
         private val VIDEO_ID_REGEX = Regex(
             "(?:v=|youtu\\.be/|shorts/|live/)([A-Za-z0-9_-]{11})"
         )
+
+        fun extractPlaylistUrl(input: String): String? {
+            val match = YOUTUBE_PLAYLIST_URL_REGEX.find(input.trim()) ?: return null
+            val raw = match.value
+            return if (raw.startsWith("http", ignoreCase = true)) raw else "https://$raw"
+        }
 
         fun extractYouTubeUrl(input: String): String? {
             val match = YOUTUBE_URL_REGEX.find(input.trim()) ?: return null
@@ -372,22 +387,66 @@ class YouTubeRepository {
                 val channelInfo = ChannelInfo.getInfo(yt, channelUrl)
                 val avatar = bestImageUrl(channelInfo.avatars)
                 val banner = bestImageUrl(channelInfo.banners)
+
                 val videosTab = channelInfo.tabs.firstOrNull { tab ->
                     tab.contentFilters.any { it.equals("videos", ignoreCase = true) }
                 } ?: channelInfo.tabs.firstOrNull()
 
-                val videos = if (videosTab != null) {
-                    val tabInfo = ChannelTabInfo.getInfo(yt, videosTab)
-                    tabInfo.relatedItems
-                        .filterIsInstance<StreamInfoItem>()
-                        .map { item ->
-                            item.toVideoItem(
-                                fallbackUploader = channelInfo.name.orEmpty(),
-                                fallbackAvatar = avatar
-                            )
-                        }
-                } else {
-                    emptyList()
+                val playlistsTab = channelInfo.tabs.firstOrNull { tab ->
+                    tab.contentFilters.any { it.equals("playlists", ignoreCase = true) }
+                }
+
+                // Tải song song cả tab Video và tab Danh sách phát để mở kênh cực nhanh
+                val (videos, playlists) = coroutineScope {
+                    val videosDeferred = async {
+                        if (videosTab != null) {
+                            runCatching {
+                                val tabInfo = ChannelTabInfo.getInfo(yt, videosTab)
+                                tabInfo.relatedItems
+                                    .filterIsInstance<StreamInfoItem>()
+                                    .map { item ->
+                                        item.toVideoItem(
+                                            fallbackUploader = channelInfo.name.orEmpty(),
+                                            fallbackAvatar = avatar
+                                        )
+                                    }
+                            }.getOrDefault(emptyList())
+                        } else emptyList()
+                    }
+
+                    val playlistsDeferred = async {
+                        if (playlistsTab != null) {
+                            runCatching {
+                                val plTabInfo = ChannelTabInfo.getInfo(yt, playlistsTab)
+                                val collected = mutableListOf<PlaylistInfoItem>()
+                                collected.addAll(plTabInfo.relatedItems.filterIsInstance<PlaylistInfoItem>())
+                                // Lấy thêm 1 trang nếu kênh có nhiều danh sách phát
+                                var nextPage = plTabInfo.nextPage
+                                var extraPages = 0
+                                while (nextPage != null && extraPages < 2) {
+                                    val more = runCatching {
+                                        ChannelTabInfo.getMoreItems(yt, playlistsTab, nextPage)
+                                    }.getOrNull() ?: break
+                                    collected.addAll(more.items.filterIsInstance<PlaylistInfoItem>())
+                                    nextPage = more.nextPage
+                                    extraPages++
+                                }
+                                collected.mapNotNull { pl ->
+                                    val plUrl = pl.url.orEmpty()
+                                    if (plUrl.isBlank()) return@mapNotNull null
+                                    RemotePlaylistItem(
+                                        url = plUrl,
+                                        name = pl.name.orEmpty().ifBlank { "Danh sách phát" },
+                                        uploaderName = pl.uploaderName.orEmpty().ifBlank { channelInfo.name.orEmpty() },
+                                        thumbnailUrl = bestImageUrl(pl.thumbnails),
+                                        streamCount = pl.streamCount
+                                    )
+                                }.distinctBy { it.url }
+                            }.getOrDefault(emptyList())
+                        } else emptyList()
+                    }
+
+                    videosDeferred.await() to playlistsDeferred.await()
                 }
 
                 ChannelDetails(
@@ -397,6 +456,56 @@ class YouTubeRepository {
                     bannerUrl = banner,
                     subscriberCount = channelInfo.subscriberCount,
                     description = channelInfo.description.orEmpty(),
+                    videos = videos,
+                    playlists = playlists
+                )
+            }
+        }
+
+    suspend fun getPlaylistDetails(playlistUrl: String): Result<RemotePlaylistDetails> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                ensureInitialized()
+                val yt = ServiceList.YouTube
+                val plInfo = PlaylistInfo.getInfo(yt, playlistUrl)
+                val uploaderName = plInfo.uploaderName.orEmpty()
+                val uploaderAvatar = bestImageUrl(plInfo.uploaderAvatars)
+
+                val allItems = mutableListOf<StreamInfoItem>()
+                allItems.addAll(plInfo.relatedItems.filterIsInstance<StreamInfoItem>())
+
+                // Tự động nạp thêm trang cho playlist dài (tối đa ~200 video)
+                var nextPage = plInfo.nextPage
+                var pageLoads = 0
+                while (nextPage != null && pageLoads < 3 && allItems.size < 200) {
+                    val more = runCatching {
+                        PlaylistInfo.getMoreItems(yt, playlistUrl, nextPage)
+                    }.getOrNull() ?: break
+                    allItems.addAll(more.items.filterIsInstance<StreamInfoItem>())
+                    nextPage = more.nextPage
+                    pageLoads++
+                }
+
+                val videos = allItems.mapNotNull { item ->
+                    val u = item.url.orEmpty()
+                    if (u.isBlank()) return@mapNotNull null
+                    item.toVideoItem(
+                        fallbackUploader = uploaderName,
+                        fallbackAvatar = uploaderAvatar
+                    )
+                }.distinctBy { it.url }
+
+                val cover = bestImageUrl(plInfo.thumbnails)
+                    .ifBlank { videos.firstOrNull()?.thumbnailUrl.orEmpty() }
+
+                RemotePlaylistDetails(
+                    url = plInfo.url.ifBlank { playlistUrl },
+                    name = plInfo.name.orEmpty().ifBlank { "Danh sách phát" },
+                    uploaderName = uploaderName,
+                    uploaderUrl = plInfo.uploaderUrl.orEmpty(),
+                    uploaderAvatarUrl = uploaderAvatar,
+                    thumbnailUrl = cover,
+                    streamCount = if (plInfo.streamCount > 0) plInfo.streamCount else videos.size.toLong(),
                     videos = videos
                 )
             }
@@ -405,7 +514,23 @@ class YouTubeRepository {
     suspend fun getChannelLatestVideos(channelUrl: String): Result<List<VideoItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                getChannelDetails(channelUrl).getOrThrow().videos
+                ensureInitialized()
+                val yt = ServiceList.YouTube
+                val channelInfo = ChannelInfo.getInfo(yt, channelUrl)
+                val avatar = bestImageUrl(channelInfo.avatars)
+                val videosTab = channelInfo.tabs.firstOrNull { tab ->
+                    tab.contentFilters.any { it.equals("videos", ignoreCase = true) }
+                } ?: channelInfo.tabs.firstOrNull()
+                if (videosTab == null) return@runCatching emptyList()
+                val tabInfo = ChannelTabInfo.getInfo(yt, videosTab)
+                tabInfo.relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .map { item ->
+                        item.toVideoItem(
+                            fallbackUploader = channelInfo.name.orEmpty(),
+                            fallbackAvatar = avatar
+                        )
+                    }
             }
         }
 

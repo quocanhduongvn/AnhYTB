@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -70,6 +72,7 @@ fun LibraryScreen(
     activeDownloads: Map<String, DownloadTaskState>,
     videoProgressMap: Map<String, Long>,
     onOpenVideo: (String) -> Unit,
+    onPlayPlaylist: (title: String, videos: List<VideoItem>, startIndex: Int, shuffle: Boolean) -> Unit,
     onOpenOfflineItem: (OfflineMediaItem) -> Unit,
     onPlayAllOffline: () -> Unit,
     onDeleteOfflineItem: (OfflineMediaItem) -> Unit,
@@ -122,12 +125,62 @@ fun LibraryScreen(
                     Text("Danh sách phát đang trống.", color = VancedColors.TextSecondary)
                 }
             } else {
+                // Nút Phát tất cả & Trộn bài cho Danh sách phát trong Thư viện
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                onPlayPlaylist(openedPlaylist.name, openedPlaylist.videos, 0, false)
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 9.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Phát tất cả", color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = VancedColors.Elevated,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                onPlayPlaylist(openedPlaylist.name, openedPlaylist.videos, 0, true)
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 9.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Shuffle, null, tint = Color.White, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Trộn bài", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                HorizontalDivider(color = VancedColors.Divider)
+
                 LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
-                    items(openedPlaylist.videos, key = { it.url }) { vid ->
+                    itemsIndexed(openedPlaylist.videos, key = { idx, v -> "${idx}_${v.url}" }) { idx, vid ->
                         CompactVideoRow(
                             video = vid,
                             watchedFraction = computeWatchedFraction(vid, videoProgressMap),
-                            onClick = { onOpenVideo(vid.url) }
+                            onClick = {
+                                onPlayPlaylist(openedPlaylist.name, openedPlaylist.videos, idx, false)
+                            }
                         )
                     }
                 }

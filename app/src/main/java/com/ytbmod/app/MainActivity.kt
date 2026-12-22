@@ -57,6 +57,7 @@ import com.ytbmod.app.ui.player.VancedPlayerScreen
 import com.ytbmod.app.ui.screens.ChannelScreen
 import com.ytbmod.app.ui.screens.HomeScreen
 import com.ytbmod.app.ui.screens.LibraryScreen
+import com.ytbmod.app.ui.screens.PlaylistScreen
 import com.ytbmod.app.ui.screens.SettingsScreen
 import com.ytbmod.app.ui.screens.SubscriptionsScreen
 import com.ytbmod.app.ui.theme.VancedColors
@@ -239,11 +240,17 @@ private fun YtbModRoot(
     val isChannelOpen by viewModel.isChannelOpen.collectAsState()
     val isLoadingChannel by viewModel.isLoadingChannel.collectAsState()
     val channelError by viewModel.channelError.collectAsState()
+    val openedPlaylist by viewModel.openedPlaylist.collectAsState()
+    val isPlaylistOpen by viewModel.isPlaylistOpen.collectAsState()
+    val isLoadingPlaylist by viewModel.isLoadingPlaylist.collectAsState()
+    val playlistError by viewModel.playlistError.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
     val videoProgressMap by viewModel.videoProgressMap.collectAsState()
     val offlineItems by viewModel.offlineItems.collectAsState()
     val activeDownloads by viewModel.activeDownloads.collectAsState()
     val playQueue by viewModel.playQueue.collectAsState()
+    val previousTracks by viewModel.previousTracks.collectAsState()
+    val activePlaylistTitle by viewModel.activePlaylistTitle.collectAsState()
     val playbackState by viewModel.playbackState.collectAsState()
     val sleepTimerState by viewModel.sleepTimerState.collectAsState()
     val sponsorSegments by viewModel.sponsorSegments.collectAsState()
@@ -272,10 +279,11 @@ private fun YtbModRoot(
     }
 
     // Handle Back Navigation smoothly like YouTube Vanced
-    BackHandler(enabled = isFullscreen || isPlayerExpanded || isChannelOpen || isSearchActive) {
+    BackHandler(enabled = isFullscreen || isPlayerExpanded || isPlaylistOpen || isChannelOpen || isSearchActive) {
         when {
             isFullscreen -> viewModel.setFullscreen(false)
             isPlayerExpanded -> viewModel.minimizePlayer()
+            isPlaylistOpen -> viewModel.closeRemotePlaylist()
             isChannelOpen -> viewModel.closeChannel()
             isSearchActive -> viewModel.closeSearch()
         }
@@ -306,6 +314,8 @@ private fun YtbModRoot(
                 sleepTimerState = sleepTimerState,
                 sponsorSegments = sponsorSegments,
                 playQueue = playQueue,
+                hasPreviousTrack = previousTracks.isNotEmpty(),
+                activePlaylistTitle = activePlaylistTitle,
                 activeDownloads = activeDownloads,
                 isLoadingVideo = isLoadingVideo,
                 videoError = videoError,
@@ -341,6 +351,8 @@ private fun YtbModRoot(
                 onAddToQueue = { viewModel.addToQueue(it) },
                 onRemoveFromQueue = { viewModel.removeFromQueue(it) },
                 onPlayFromQueue = { viewModel.playFromQueue(it) },
+                onPlayPreviousTrack = { viewModel.playPreviousTrack() },
+                onPlayNextTrack = { viewModel.playNextNow() },
                 onClearQueue = { viewModel.clearQueue() },
                 onOpenChannel = { url, name, avatar -> viewModel.openChannel(url, name, avatar) },
                 onToggleSubscribe = { viewModel.toggleSubscribeCurrentChannel() },
@@ -409,7 +421,37 @@ private fun YtbModRoot(
                 .statusBarsPadding()
                 .padding(innerPadding)
         ) {
-            if (isChannelOpen) {
+            if (isPlaylistOpen) {
+                PlaylistScreen(
+                    playlist = openedPlaylist,
+                    isLoading = isLoadingPlaylist,
+                    error = playlistError,
+                    videoProgressMap = videoProgressMap,
+                    onBack = { viewModel.closeRemotePlaylist() },
+                    onRetry = { viewModel.reloadOpenedPlaylist() },
+                    onPlayAll = { shuffle ->
+                        val pl = openedPlaylist
+                        if (pl != null) {
+                            viewModel.playVideoList(pl.name, pl.videos, 0, shuffle)
+                        }
+                    },
+                    onPlayFromIndex = { idx ->
+                        val pl = openedPlaylist
+                        if (pl != null) {
+                            viewModel.playVideoList(pl.name, pl.videos, idx, false)
+                        }
+                    },
+                    onAddAllToQueue = {
+                        val pl = openedPlaylist
+                        if (pl != null) {
+                            viewModel.addListToQueue(pl.videos, pl.name)
+                        }
+                    },
+                    onSaveToLibrary = { viewModel.saveOpenedPlaylistToLibrary() },
+                    onOpenChannel = { url, name, avatar -> viewModel.openChannel(url, name, avatar) },
+                    onAddVideoToQueue = { viewModel.addToQueue(it) }
+                )
+            } else if (isChannelOpen) {
                 ChannelScreen(
                     channel = openedChannel,
                     isLoading = isLoadingChannel,
@@ -420,6 +462,15 @@ private fun YtbModRoot(
                     onRetry = { viewModel.reloadOpenedChannel() },
                     onToggleSubscribe = { viewModel.toggleSubscribeOpenedChannel() },
                     onOpenVideo = { viewModel.openVideo(it) },
+                    onPlayAllChannelVideos = { vids, chName ->
+                        viewModel.playVideoList(chName, vids, 0, false)
+                    },
+                    onOpenPlaylist = { pl ->
+                        viewModel.openRemotePlaylist(pl.url, pl.name, pl.thumbnailUrl)
+                    },
+                    onPlayPlaylistImmediately = { pl ->
+                        viewModel.playRemotePlaylistImmediately(pl.url, pl.name, false)
+                    },
                     onAddToQueue = { viewModel.addToQueue(it) }
                 )
             } else when (selectedTab) {
@@ -463,6 +514,9 @@ private fun YtbModRoot(
                     activeDownloads = activeDownloads,
                     videoProgressMap = videoProgressMap,
                     onOpenVideo = { viewModel.openVideo(it) },
+                    onPlayPlaylist = { title, vids, startIdx, shuffle ->
+                        viewModel.playVideoList(title, vids, startIdx, shuffle)
+                    },
                     onOpenOfflineItem = { viewModel.openOfflineItem(it) },
                     onPlayAllOffline = { viewModel.playAllOfflineItems() },
                     onDeleteOfflineItem = { viewModel.deleteOfflineItem(it) },

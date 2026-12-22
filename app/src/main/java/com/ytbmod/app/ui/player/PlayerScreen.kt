@@ -37,6 +37,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -54,7 +55,6 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.ListAlt
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
@@ -64,6 +64,8 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.ThumbDownOffAlt
 import androidx.compose.material.icons.filled.ThumbUpOffAlt
 import androidx.compose.material.icons.filled.Tune
@@ -1052,6 +1054,8 @@ fun VancedPlayerScreen(
     sleepTimerState: SleepTimerState,
     sponsorSegments: List<SponsorSegment>,
     playQueue: List<VideoItem>,
+    hasPreviousTrack: Boolean,
+    activePlaylistTitle: String?,
     activeDownloads: Map<String, DownloadTaskState>,
     isLoadingVideo: Boolean,
     videoError: String?,
@@ -1087,6 +1091,8 @@ fun VancedPlayerScreen(
     onAddToQueue: (VideoItem) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
     onPlayFromQueue: (Int) -> Unit,
+    onPlayPreviousTrack: () -> Unit,
+    onPlayNextTrack: () -> Unit,
     onClearQueue: () -> Unit,
     onOpenChannel: (url: String, name: String, avatar: String) -> Unit,
     onToggleSubscribe: () -> Unit,
@@ -1334,7 +1340,7 @@ fun VancedPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.ListAlt,
+                                    imageVector = Icons.AutoMirrored.Filled.ListAlt,
                                     contentDescription = null,
                                     tint = VancedColors.Red,
                                     modifier = Modifier.size(14.dp)
@@ -1463,7 +1469,7 @@ fun VancedPlayerScreen(
                         )
                         if (details.chapters.isNotEmpty()) {
                             ToolPillChip(
-                                icon = Icons.Default.ListAlt,
+                                icon = Icons.AutoMirrored.Filled.ListAlt,
                                 label = "Chương (${details.chapters.size})",
                                 active = false,
                                 onClick = { showChaptersSheet = true }
@@ -1476,6 +1482,80 @@ fun VancedPlayerScreen(
                                 active = playbackState.activeSubtitle != null,
                                 onClick = { showSubtitleSheet = true }
                             )
+                        }
+                    }
+                }
+
+                // Thanh điều khiển Danh sách phát đang phát (Bài trước / Mở Hàng đợi / Bài tiếp)
+                if (playQueue.isNotEmpty() || hasPreviousTrack || !activePlaylistTitle.isNullOrBlank()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = VancedColors.Card,
+                            border = BorderStroke(0.8.dp, VancedColors.Red.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .clickable { showQueueSheet = true }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                    contentDescription = null,
+                                    tint = VancedColors.Red,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = activePlaylistTitle?.ifBlank { null } ?: "Hàng đợi phát",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val nextTitle = playQueue.firstOrNull()?.title
+                                    Text(
+                                        text = if (!nextTitle.isNullOrBlank()) {
+                                            "Tiếp (${playQueue.size}): $nextTitle"
+                                        } else {
+                                            "Đang ở bài cuối danh sách"
+                                        },
+                                        color = VancedColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onPlayPreviousTrack,
+                                    enabled = hasPreviousTrack,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SkipPrevious,
+                                        contentDescription = "Bài trước",
+                                        tint = if (hasPreviousTrack) Color.White else VancedColors.TextMuted
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onPlayNextTrack,
+                                    enabled = playQueue.isNotEmpty() || settings.autoPlayNext,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SkipNext,
+                                        contentDescription = "Bài tiếp theo",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
                         }
                     }
                 }

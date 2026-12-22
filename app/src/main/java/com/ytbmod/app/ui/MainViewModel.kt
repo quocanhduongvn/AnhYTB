@@ -10,6 +10,7 @@ import com.ytbmod.app.data.DownloadTaskState
 import com.ytbmod.app.data.FeedPersonalizer
 import com.ytbmod.app.data.HeadsetMode
 import com.ytbmod.app.data.OfflineMediaItem
+import com.ytbmod.app.data.RemotePlaylistDetails
 import com.ytbmod.app.data.SavedPlaylist
 import com.ytbmod.app.data.SponsorSegment
 import com.ytbmod.app.data.SubscribedChannel
@@ -88,9 +89,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val remoteLearningTarget: StateFlow<RemoteLearnTarget> = RemoteKeyBus.learningTarget
     val remoteLastSignal: StateFlow<String> = RemoteKeyBus.lastSignalInfo
 
-    // Hàng đợi phát (Queue)
+    // Hàng đợi phát (Queue) & Ngữ cảnh Danh sách phát đang phát
     private val _playQueue = MutableStateFlow<List<VideoItem>>(emptyList())
     val playQueue: StateFlow<List<VideoItem>> = _playQueue.asStateFlow()
+
+    private val _previousTracks = MutableStateFlow<List<VideoItem>>(emptyList())
+    val previousTracks: StateFlow<List<VideoItem>> = _previousTracks.asStateFlow()
+
+    private val _activePlaylistTitle = MutableStateFlow<String?>(null)
+    val activePlaylistTitle: StateFlow<String?> = _activePlaylistTitle.asStateFlow()
 
     private val _selectedTab = MutableStateFlow(MainTab.HOME)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
@@ -168,6 +175,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _channelError = MutableStateFlow<String?>(null)
     val channelError: StateFlow<String?> = _channelError.asStateFlow()
 
+    // Remote YouTube Playlist details page
+    private val _openedPlaylist = MutableStateFlow<RemotePlaylistDetails?>(null)
+    val openedPlaylist: StateFlow<RemotePlaylistDetails?> = _openedPlaylist.asStateFlow()
+
+    private val _isPlaylistOpen = MutableStateFlow(false)
+    val isPlaylistOpen: StateFlow<Boolean> = _isPlaylistOpen.asStateFlow()
+
+    private val _isLoadingPlaylist = MutableStateFlow(false)
+    val isLoadingPlaylist: StateFlow<Boolean> = _isLoadingPlaylist.asStateFlow()
+
+    private val _playlistError = MutableStateFlow<String?>(null)
+    val playlistError: StateFlow<String?> = _playlistError.asStateFlow()
+
     // Snackbar message
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -175,6 +195,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var suggestionJob: Job? = null
     private var loadVideoJob: Job? = null
     private var loadChannelJob: Job? = null
+    private var loadPlaylistJob: Job? = null
     private var prefetchJob: Job? = null
 
     private val _mediaCacheMb = MutableStateFlow(0f)
@@ -193,14 +214,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadHomeCategory("Dành cho bạn")
     }
 
+    private fun currentVideoAsItem(): VideoItem? {
+        val d = playbackState.value.currentVideo ?: return null
+        return VideoItem(
+            url = if (d.isOffline) d.streamOptions.firstOrNull()?.videoUrl.orEmpty().removePrefix("file://").ifBlank { d.url } else d.url,
+            title = d.title,
+            uploaderName = d.uploaderName,
+            uploaderUrl = d.uploaderUrl,
+            uploaderAvatarUrl = d.uploaderAvatarUrl,
+            thumbnailUrl = d.thumbnailUrl,
+            durationSeconds = d.durationSeconds,
+            viewCount = d.viewCount,
+            uploadDateText = d.uploadDateText,
+            isLive = d.isLive
+        )
+    }
+
     private fun handleTrackEnded() {
         val queue = _playQueue.value
         if (queue.isNotEmpty()) {
+            currentVideoAsItem()?.let { cur ->
+                _previousTracks.value = (listOf(cur) + _previousTracks.value).take(50)
+            }
             val next = queue.first()
             _playQueue.value = queue.drop(1)
             openVideoOrOffline(next.url)
             return
         }
+        _activePlaylistTitle.value = null
         if (settings.value.autoPlayNext) {
             val current = playbackState.value.currentVideo ?: return
             if (current.isOffline) {
@@ -219,6 +260,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun playPreviousTrack() {
+        val prevList = _previousTracks.value
+        if (prevList.isEmpty()) {
+            showSnackbar("Không có bài trước trong danh sách")
+            return
+        }
+        val target = prevList.first()
+        _previousTracks.value = prevList.drop(1)
+        currentVideoAsItem()?.let { cur ->
+            _playQueue.value = listOf(cur) + _playQueue.value
+        }
+        openVideoOrOffline(target.url)
+    }
+
     private fun openVideoOrOffline(urlOrFilePath: String) {
         val offlineMatch = offlineItems.value.firstOrNull {
             it.url == urlOrFilePath || it.filePath == urlOrFilePath
@@ -231,10 +286,139 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: MainTab) {
+        _isPlaylistOpen.value = false
         _isChannelOpen.value = false
         _selectedTab.value = tab
         if (tab == MainTab.SUBSCRIPTIONS && _subscriptionVideos.value.isEmpty()) {
             refreshSubscriptionsFeed()
+        }
+    }
+
+    fun openRemotePlaylist(
+        playlistUrl: String,
+        fallbackName: String = "",
+        fallbackThumb: String = ""
+    ) {
+        if (playlistUrl.isBlank()) {
+            showSnackbar("Liên kết danh sách phát không hợp lệ.")
+            return
+        }
+        loadPlaylistJob?.cancel()
+        if (_isPlayerExpanded.value) {
+            _isFullscreen.value = false
+            _isPlayerExpanded.value = false
+        }
+        _isSearchActive.value = false
+        _isPlaylistOpen.value = true
+        _isLoadingPlaylist.value = true
+        _playlistError.value = null
+        _openedPlaylist.value = RemotePlaylistDetails(
+            url = playlistUrl,
+            name = fallbackName.ifBlank { "Danh sách phát" },
+            thumbnailUrl = fallbackThumb
+        )
+
+        loadPlaylistJob = viewModelScope.launch {
+            ytRepo.getPlaylistDetails(playlistUrl)
+                .onSuccess { details ->
+                    _openedPlaylist.value = details
+                }
+                .onFailure { err ->
+                    _playlistError.value = err.message ?: "Không thể tải danh sách phát. Vui lòng thử lại."
+                }
+            _isLoadingPlaylist.value = false
+        }
+    }
+
+    fun reloadOpenedPlaylist() {
+        val pl = _openedPlaylist.value ?: return
+        openRemotePlaylist(pl.url, pl.name, pl.thumbnailUrl)
+    }
+
+    fun closeRemotePlaylist() {
+        _isPlaylistOpen.value = false
+    }
+
+    fun playRemotePlaylistImmediately(
+        playlistUrl: String,
+        fallbackName: String = "",
+        shuffle: Boolean = false
+    ) {
+        if (playlistUrl.isBlank()) return
+        showSnackbar("Đang tải danh sách phát ${fallbackName.take(24)}...")
+        viewModelScope.launch {
+            ytRepo.getPlaylistDetails(playlistUrl)
+                .onSuccess { details ->
+                    if (details.videos.isEmpty()) {
+                        showSnackbar("Danh sách phát này đang trống.")
+                    } else {
+                        playVideoList(
+                            playlistTitle = details.name,
+                            videos = details.videos,
+                            startIndex = 0,
+                            shuffle = shuffle
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    showSnackbar("Không tải được danh sách phát: ${err.message}")
+                }
+        }
+    }
+
+    fun playVideoList(
+        playlistTitle: String,
+        videos: List<VideoItem>,
+        startIndex: Int = 0,
+        shuffle: Boolean = false
+    ) {
+        if (videos.isEmpty()) {
+            showSnackbar("Danh sách phát đang trống.")
+            return
+        }
+        val ordered = if (shuffle) videos.shuffled() else videos
+        val idx = startIndex.coerceIn(0, ordered.lastIndex)
+        val prev = ordered.take(idx).reversed()
+        val current = ordered[idx]
+        val upcoming = ordered.drop(idx + 1)
+
+        _activePlaylistTitle.value = playlistTitle
+        _previousTracks.value = prev
+        _playQueue.value = upcoming
+        showSnackbar(
+            if (shuffle) "Đang trộn & phát \"$playlistTitle\" (${ordered.size} bài)"
+            else "Đang phát \"$playlistTitle\" (bài ${idx + 1}/${ordered.size})"
+        )
+        openVideoOrOffline(current.url)
+    }
+
+    fun addListToQueue(videos: List<VideoItem>, listName: String) {
+        if (videos.isEmpty()) return
+        val current = _playQueue.value.toMutableList()
+        val existingUrls = current.map { it.url }.toMutableSet()
+        var addedCount = 0
+        videos.forEach { v ->
+            if (existingUrls.add(v.url)) {
+                current.add(v)
+                addedCount++
+            }
+        }
+        _playQueue.value = current
+        if (_activePlaylistTitle.value.isNullOrBlank()) {
+            _activePlaylistTitle.value = listName
+        }
+        showSnackbar("Đã thêm $addedCount bài từ \"$listName\" vào Hàng đợi")
+    }
+
+    fun saveOpenedPlaylistToLibrary() {
+        val pl = _openedPlaylist.value ?: return
+        if (pl.videos.isEmpty()) {
+            showSnackbar("Chưa có video nào để lưu.")
+            return
+        }
+        viewModelScope.launch {
+            localRepo.saveImportedPlaylist(pl.name, pl.videos)
+            showSnackbar("Đã lưu \"${pl.name}\" (${pl.videos.size} bài) vào Thư viện!")
         }
     }
 
@@ -250,6 +434,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isPlayerExpanded.value = false
         }
         _isSearchActive.value = false
+        _isPlaylistOpen.value = false
         _isChannelOpen.value = true
         _isLoadingChannel.value = true
         _channelError.value = null
@@ -437,7 +622,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return
 
-        // Nếu người dùng dán trực tiếp link YouTube -> mở phát ngay!
+        // Nếu người dùng dán trực tiếp link Danh sách phát hoặc Video YouTube -> mở ngay!
+        val playlistUrl = YouTubeRepository.extractPlaylistUrl(trimmed)
+        if (playlistUrl != null) {
+            closeSearch()
+            openRemotePlaylist(playlistUrl)
+            return
+        }
         val extractedUrl = YouTubeRepository.extractYouTubeUrl(trimmed)
         if (extractedUrl != null) {
             closeSearch()
@@ -465,6 +656,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleIncomingTextOrUrl(text: String?) {
         if (text.isNullOrBlank()) return
+        val playlistUrl = YouTubeRepository.extractPlaylistUrl(text)
+        if (playlistUrl != null) {
+            openRemotePlaylist(playlistUrl)
+            return
+        }
         val url = YouTubeRepository.extractYouTubeUrl(text) ?: return
         openVideo(url)
     }
@@ -536,11 +732,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // Tự động nạp trước ngầm video tiếp theo khi dùng Wi-Fi (hoặc tắt tiết kiệm 4G)
+                // Tự động nạp trước ngầm bài kế tiếp trong Hàng đợi (hoặc Video tiếp theo) khi dùng Wi-Fi
                 val on4G = com.ytbmod.app.data.NetworkHelper.isOnCellularOrMetered(app)
                 val shouldPrefetch = !(on4G && settings.value.dataSaver4G)
-                val nextUrl = details.relatedVideos.firstOrNull()?.url
-                if (shouldPrefetch && !nextUrl.isNullOrBlank()) {
+                val nextUrl = _playQueue.value.firstOrNull()?.url
+                    ?: details.relatedVideos.firstOrNull()?.url
+                if (shouldPrefetch && !nextUrl.isNullOrBlank() && nextUrl.startsWith("http")) {
                     prefetchJob = viewModelScope.launch {
                         delay(1500L)
                         ytRepo.prefetchVideoDetails(nextUrl)
@@ -890,6 +1087,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearQueue() {
         _playQueue.value = emptyList()
+        _previousTracks.value = emptyList()
+        _activePlaylistTitle.value = null
         showSnackbar("Đã xóa Hàng đợi phát")
     }
 

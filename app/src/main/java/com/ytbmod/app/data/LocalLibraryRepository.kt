@@ -361,6 +361,20 @@ class LocalLibraryRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveImportedPlaylist(name: String, videos: List<VideoItem>) {
+        val cleaned = name.trim().ifBlank { "Danh sách phát đã lưu" }
+        context.ytbDataStore.edit { prefs ->
+            val current = ensureDefaultPlaylists(decodeList(prefs[Keys.PLAYLISTS])).toMutableList()
+            val existingIdx = current.indexOfFirst { it.name.equals(cleaned, ignoreCase = true) }
+            if (existingIdx >= 0) {
+                current[existingIdx] = current[existingIdx].copy(videos = videos)
+            } else {
+                current.add(0, SavedPlaylist(id = UUID.randomUUID().toString(), name = cleaned, videos = videos))
+            }
+            prefs[Keys.PLAYLISTS] = json.encodeToString(current)
+        }
+    }
+
     suspend fun toggleVideoInPlaylist(playlistId: String, video: VideoItem): Boolean {
         var added = false
         context.ytbDataStore.edit { prefs ->
