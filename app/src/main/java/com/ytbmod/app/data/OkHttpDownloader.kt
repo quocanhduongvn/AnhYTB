@@ -1,11 +1,14 @@
 package com.ytbmod.app.data
 
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 class OkHttpDownloader private constructor(
@@ -59,6 +62,20 @@ class OkHttpDownloader private constructor(
         const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
 
+        /**
+         * Ưu tiên địa chỉ IPv4 trước IPv6 (vẫn giữ IPv6 làm dự phòng)
+         * để tránh tình trạng 4G/Wi-Fi Việt Nam bị treo kết nối IPv6 3–5 giây tới YouTube/googlevideo.
+         */
+        private val ipv4FirstDns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val all = Dns.SYSTEM.lookup(hostname)
+                if (all.size <= 1) return all
+                val v4 = all.filterIsInstance<Inet4Address>()
+                val others = all.filter { it !is Inet4Address }
+                return v4 + others
+            }
+        }
+
         private fun createHighSpeedDispatcher(): okhttp3.Dispatcher {
             return okhttp3.Dispatcher().apply {
                 maxRequests = 64
@@ -71,10 +88,11 @@ class OkHttpDownloader private constructor(
          */
         val okHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .dns(ipv4FirstDns)
                 .dispatcher(createHighSpeedDispatcher())
                 .connectionPool(okhttp3.ConnectionPool(16, 10, TimeUnit.MINUTES))
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .followRedirects(true)
@@ -87,10 +105,11 @@ class OkHttpDownloader private constructor(
          */
         val streamOkHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .dns(ipv4FirstDns)
                 .dispatcher(createHighSpeedDispatcher())
                 .connectionPool(okhttp3.ConnectionPool(12, 10, TimeUnit.MINUTES))
-                .connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
+                .connectTimeout(7, TimeUnit.SECONDS)
+                .readTimeout(18, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .followRedirects(true)

@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class MainTab(val label: String) {
     HOME("Trang chủ"),
@@ -484,21 +485,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadHomeCategory(category: String) {
         _selectedCategory.value = category
         viewModelScope.launch {
-            _isLoadingFeed.value = true
             _feedError.value = null
             val st = localRepo.settingsFlow.first()
 
             if (category == "Dành cho bạn") {
+                // 1. Hiện tức thì (< 0.1s) danh sách đã lưu trên máy để người dùng KHÔNG phải chờ xoay vòng!
+                val instantCached = localRepo.cachedHomeFeedFlow.first().ifEmpty {
+                    localRepo.recentRelatedFeedFlow.first()
+                }
+                val filteredInstant = FeedPersonalizer.filterVideos(
+                    videos = instantCached,
+                    hideLive = st.hideLiveStreamsOnHome,
+                    hideSports = st.hideSportsOnHome,
+                    hideShorts = st.hideShortsOnHome
+                )
+                if (filteredInstant.isNotEmpty()) {
+                    _feedVideos.value = filteredInstant
+                    _isLoadingFeed.value = false
+                } else {
+                    _isLoadingFeed.value = true
+                }
+
+                // 2. Làm mới ngầm có giới hạn thời gian (mỗi nguồn tối đa 4.5s -> không bao giờ bị treo!)
                 val result = runCatching { buildForYouFeed(st) }
                 result.onSuccess { videos ->
-                    _feedVideos.value = videos
+                    if (videos.isNotEmpty()) {
+                        _feedVideos.value = videos
+                        localRepo.saveCachedHomeFeed(videos)
+                    }
                 }.onFailure { err ->
-                    _feedError.value = err.message ?: "Không thể tải danh sách đề xuất. Kiểm tra mạng và thử lại."
+                    if (_feedVideos.value.isEmpty()) {
+                        _feedError.value = err.message ?: "Không thể tải danh sách đề xuất. Kiểm tra mạng và thử lại."
+                    }
                 }
                 _isLoadingFeed.value = false
                 return@launch
             }
 
+            _isLoadingFeed.value = true
             val result = if (category == "Thịnh hành") {
                 ytRepo.getTrendingVideos()
             } else {
@@ -519,9 +543,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Xây dựng Trang chủ "Dành cho bạn" hoàn toàn cục bộ:
-     * Kết hợp song song từ: Kênh đã đăng ký + Kênh xem gần đây + Video liên quan cùng gu + Từ khóa bạn hay tìm,
-     * đồng thời lọc sạch Livestream, Thể thao và Shorts ngắn.
+     * Xây dựng Trang chủ "Dành cho bạn" hoàn toàn cục bộ, tốc độ cao:
+     * Giới hạn tối đa 3 kênh ưu tiên + 1 chủ đề gần nhất, mỗi nguồn có timeout 4.5s
+     * để 1 kênh chậm không bao giờ kéo chậm toàn bộ Trang chủ.
      */
     private suspend fun buildForYouFeed(st: UserSettings): List<VideoItem> = coroutineScope {
         val subs = localRepo.subscriptionsFlow.first()
@@ -531,7 +555,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val watchedIds = history.map { YouTubeRepository.extractVideoId(it.url) }.toSet()
 
-        // Gom các kênh ưu tiên: kênh đã đăng ký + kênh xuất hiện nhiều trong lịch sử xem
         val historyChannelUrls = history
             .mapNotNull { it.uploaderUrl.takeIf { u -> u.isNotBlank() } }
             .groupingBy { it }
@@ -542,19 +565,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val targetChannelUrls = (subs.map { it.url } + historyChannelUrls)
             .distinct()
-            .take(5)
+            .take(3)
 
         val channelTasks = targetChannelUrls.map { chUrl ->
             async {
-                ytRepo.getChannelLatestVideos(chUrl).getOrDefault(emptyList()).take(6)
+                withTimeoutOrNull(4_500L) {
+                    ytRepo.getChannelLatestVideos(chUrl).getOrDefault(emptyList()).take(6)
+                }.orEmpty()
             }
         }
 
-        // Lấy thêm 2 chủ đề từ lịch sử tìm kiếm gần nhất của người dùng
-        val topicQueries = searches.take(2)
+        val topicQueries = searches.take(1)
         val topicTasks = topicQueries.map { q ->
             async {
-                ytRepo.searchVideos(q).getOrDefault(emptyList()).take(8)
+                withTimeoutOrNull(4_500L) {
+                    ytRepo.searchVideos(q).getOrDefault(emptyList()).take(10)
+                }.orEmpty()
             }
         }
 
@@ -574,10 +600,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             limit = 50
         )
 
-        // Nếu mới cài app (chưa xem/tìm/đăng ký kênh nào) -> dùng nguồn tổng hợp sạch làm khởi điểm
         if (merged.size < 8) {
-            val fallbackNews = async { ytRepo.searchVideos("Tin tức phân tích thời sự podcast").getOrDefault(emptyList()) }
-            val fallbackTrending = async { ytRepo.getTrendingVideos().getOrDefault(emptyList()) }
+            val fallbackNews = async {
+                withTimeoutOrNull(5_000L) {
+                    ytRepo.searchVideos("Tin tức phân tích thời sự podcast").getOrDefault(emptyList())
+                }.orEmpty()
+            }
+            val fallbackTrending = async {
+                withTimeoutOrNull(5_000L) {
+                    ytRepo.getTrendingVideos().getOrDefault(emptyList())
+                }.orEmpty()
+            }
             merged = FeedPersonalizer.buildPersonalizedForYouFeed(
                 sources = listOf(merged, fallbackNews.await(), fallbackTrending.await()),
                 watchedVideoIds = watchedIds,

@@ -59,6 +59,7 @@ class LocalLibraryRepository(private val context: Context) {
         val VIDEO_PROGRESS = stringPreferencesKey("video_progress_json")
         val OFFLINE_ITEMS = stringPreferencesKey("offline_items_json")
         val RECENT_RELATED_FEED = stringPreferencesKey("recent_related_feed_json")
+        val CACHED_HOME_FEED = stringPreferencesKey("cached_home_feed_json")
     }
 
     val settingsFlow: Flow<UserSettings> = context.ytbDataStore.data.map { prefs ->
@@ -130,6 +131,17 @@ class LocalLibraryRepository(private val context: Context) {
 
     val recentRelatedFeedFlow: Flow<List<VideoItem>> = context.ytbDataStore.data.map { prefs ->
         decodeList<VideoItem>(prefs[Keys.RECENT_RELATED_FEED])
+    }
+
+    val cachedHomeFeedFlow: Flow<List<VideoItem>> = context.ytbDataStore.data.map { prefs ->
+        decodeList<VideoItem>(prefs[Keys.CACHED_HOME_FEED])
+    }
+
+    suspend fun saveCachedHomeFeed(videos: List<VideoItem>) {
+        if (videos.isEmpty()) return
+        context.ytbDataStore.edit { prefs ->
+            prefs[Keys.CACHED_HOME_FEED] = json.encodeToString(videos.take(40))
+        }
     }
 
     suspend fun saveRecentRelatedVideos(videos: List<VideoItem>) {

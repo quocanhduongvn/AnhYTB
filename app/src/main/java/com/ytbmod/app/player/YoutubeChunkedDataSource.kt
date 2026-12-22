@@ -11,23 +11,69 @@ import java.io.IOException
 import kotlin.math.min
 
 /**
- * Phá cơ chế bóp băng thông (throttling) của YouTube CDN (googlevideo.com) bằng kỹ thuật Range-Chunking
- * (tương tự NewPipe / YouTube Vanced): tự động chia request dài thành các mảnh 2 MB để YouTube xả tối đa băng thông!
+ * Phá cơ chế bóp băng thông (throttling) của YouTube CDN (googlevideo.com) bằng Range-Chunking an toàn:
+ * - Mảnh đầu tiên nhẹ (256 KB) để bắt tiếng tức thì (~0.3s), các mảnh sau 2 MB để xả tối đa băng thông.
+ * - Luôn cắt đúng theo tổng kích thước thật trong Content-Range (tránh lỗi 416 Range Not Satisfiable
+ *   khi CacheDataSource mở fragment 5 MB trên file audio ngắn).
  */
 @OptIn(UnstableApi::class)
 class YoutubeChunkedDataSource(
     private val upstream: DataSource,
-    private val chunkSizeBytes: Long = DEFAULT_CHUNK_SIZE_BYTES
+    private val firstChunkBytes: Long = FIRST_CHUNK_BYTES,
+    private val chunkSizeBytes: Long = DEFAULT_CHUNK_SIZE_BYTES,
+    private val hostExtractor: (Uri) -> String = { it.host.orEmpty() }
 ) : DataSource {
 
     companion object {
-        const val DEFAULT_CHUNK_SIZE_BYTES: Long = 2L * 1024L * 1024L // 2 MB mỗi mảnh
+        const val FIRST_CHUNK_BYTES: Long = 256L * 1024L          // 256 KB cho nhịp khởi phát siêu nhanh
+        const val DEFAULT_CHUNK_SIZE_BYTES: Long = 2L * 1024L * 1024L // 2 MB mỗi mảnh tiếp theo
+
+        fun extractTotalLengthFromHeaders(headers: Map<String, List<String>>): Long {
+            val contentRange = headers.entries.firstOrNull {
+                it.key.equals("Content-Range", ignoreCase = true)
+            }?.value?.firstOrNull() ?: return -1L
+
+            val slashIdx = contentRange.lastIndexOf('/')
+            if (slashIdx <= 0 || slashIdx >= contentRange.length - 1) return -1L
+            return contentRange.substring(slashIdx + 1).trim().toLongOrNull() ?: -1L
+        }
+
+        fun computeClampedRemaining(
+            requestedLength: Long,
+            position: Long,
+            totalFileSize: Long,
+            upstreamOpenedLength: Long,
+            firstChunkRequested: Long
+        ): Long {
+            if (totalFileSize > 0L) {
+                val actualRemainingInFile = (totalFileSize - position).coerceAtLeast(0L)
+                return if (requestedLength == C.LENGTH_UNSET.toLong()) {
+                    actualRemainingInFile
+                } else {
+                    min(requestedLength, actualRemainingInFile)
+                }
+            }
+            if (upstreamOpenedLength != C.LENGTH_UNSET.toLong() && upstreamOpenedLength < firstChunkRequested) {
+                return upstreamOpenedLength
+            }
+            return requestedLength
+        }
+
+        fun computeChunkLength(remainingBytes: Long, isFirst: Boolean, firstChunkBytes: Long, chunkSizeBytes: Long): Long {
+            val targetSize = if (isFirst) firstChunkBytes else chunkSizeBytes
+            return if (remainingBytes != C.LENGTH_UNSET.toLong()) {
+                min(targetSize, remainingBytes)
+            } else {
+                targetSize
+            }
+        }
     }
 
     private var originalSpec: DataSpec? = null
     private var currentPosition: Long = 0L
     private var remainingTotalBytes: Long = C.LENGTH_UNSET.toLong()
-    private var chunkRemainingBytes: Long = 0L
+    private var lastRequestedChunkLength: Long = 0L
+    private var currentChunkBytesRead: Long = 0L
     private var isChunkingActive: Boolean = false
     private var isUpstreamOpen: Boolean = false
 
@@ -38,11 +84,10 @@ class YoutubeChunkedDataSource(
     @Throws(IOException::class)
     override fun open(dataSpec: DataSpec): Long {
         originalSpec = dataSpec
-        val host = dataSpec.uri.host.orEmpty()
+        val host = hostExtractor(dataSpec.uri)
         val isYoutubeCdn = host.contains("googlevideo.com", ignoreCase = true)
 
-        // Chỉ áp dụng range-chunking cho luồng Progressive trên googlevideo.com
-        if (!isYoutubeCdn || (dataSpec.length != C.LENGTH_UNSET.toLong() && dataSpec.length <= chunkSizeBytes)) {
+        if (!isYoutubeCdn || (dataSpec.length != C.LENGTH_UNSET.toLong() && dataSpec.length <= firstChunkBytes)) {
             isChunkingActive = false
             val opened = upstream.open(dataSpec)
             isUpstreamOpen = true
@@ -52,31 +97,27 @@ class YoutubeChunkedDataSource(
         isChunkingActive = true
         currentPosition = dataSpec.position
         remainingTotalBytes = dataSpec.length
+        currentChunkBytesRead = 0L
 
-        val firstChunkLength = computeNextChunkLength()
+        val firstLen = computeNextChunkLength(isFirst = true)
+        lastRequestedChunkLength = firstLen
         val firstSpec = dataSpec.buildUpon()
             .setPosition(currentPosition)
-            .setLength(firstChunkLength)
+            .setLength(firstLen)
             .build()
 
         val upstreamLen = upstream.open(firstSpec)
         isUpstreamOpen = true
 
-        // Kiểm tra Content-Range header từ phản hồi HTTP để biết chính xác tổng kích thước file
+        // Luôn đối chiếu tổng dung lượng thật từ Content-Range để KHÔNG BAO GIỜ yêu cầu vượt cuối file!
         val totalFileSize = extractTotalLengthFromHeaders(upstream.responseHeaders)
-        if (remainingTotalBytes == C.LENGTH_UNSET.toLong()) {
-            remainingTotalBytes = if (totalFileSize > 0L) {
-                (totalFileSize - currentPosition).coerceAtLeast(0L)
-            } else {
-                C.LENGTH_UNSET.toLong()
-            }
-        }
-
-        chunkRemainingBytes = if (upstreamLen != C.LENGTH_UNSET.toLong()) {
-            upstreamLen
-        } else {
-            firstChunkLength
-        }
+        remainingTotalBytes = computeClampedRemaining(
+            requestedLength = remainingTotalBytes,
+            position = currentPosition,
+            totalFileSize = totalFileSize,
+            upstreamOpenedLength = upstreamLen,
+            firstChunkRequested = firstLen
+        )
 
         return remainingTotalBytes
     }
@@ -94,25 +135,29 @@ class YoutubeChunkedDataSource(
         val bytesRead = upstream.read(buffer, offset, length)
         if (bytesRead != C.RESULT_END_OF_INPUT) {
             currentPosition += bytesRead
+            currentChunkBytesRead += bytesRead
             if (remainingTotalBytes != C.LENGTH_UNSET.toLong()) {
                 remainingTotalBytes = (remainingTotalBytes - bytesRead).coerceAtLeast(0L)
-            }
-            if (chunkRemainingBytes > 0L) {
-                chunkRemainingBytes = (chunkRemainingBytes - bytesRead).coerceAtLeast(0L)
             }
             return bytesRead
         }
 
-        // Hết mảnh hiện tại -> đóng và mở mảnh 2 MB kế tiếp nếu vẫn còn dữ liệu
-        if (remainingTotalBytes == 0L) {
+        // Nếu mảnh hiện tại kết thúc sớm hơn kích thước đã yêu cầu => đã chạm cuối file thật sự!
+        if (remainingTotalBytes == 0L || currentChunkBytesRead < lastRequestedChunkLength) {
+            remainingTotalBytes = 0L
             return C.RESULT_END_OF_INPUT
         }
 
         closeUpstreamQuietly()
         val spec = originalSpec ?: return C.RESULT_END_OF_INPUT
-        val nextChunkLength = computeNextChunkLength()
-        if (nextChunkLength == 0L) return C.RESULT_END_OF_INPUT
+        val nextChunkLength = computeNextChunkLength(isFirst = false)
+        if (nextChunkLength <= 0L) {
+            remainingTotalBytes = 0L
+            return C.RESULT_END_OF_INPUT
+        }
 
+        currentChunkBytesRead = 0L
+        lastRequestedChunkLength = nextChunkLength
         val nextSpec = spec.buildUpon()
             .setPosition(currentPosition)
             .setLength(nextChunkLength)
@@ -124,7 +169,6 @@ class YoutubeChunkedDataSource(
             remainingTotalBytes = 0L
             return C.RESULT_END_OF_INPUT
         }
-        chunkRemainingBytes = if (openedLen != C.LENGTH_UNSET.toLong()) openedLen else nextChunkLength
 
         val nextRead = upstream.read(buffer, offset, length)
         if (nextRead == C.RESULT_END_OF_INPUT) {
@@ -132,11 +176,9 @@ class YoutubeChunkedDataSource(
             return C.RESULT_END_OF_INPUT
         }
         currentPosition += nextRead
+        currentChunkBytesRead += nextRead
         if (remainingTotalBytes != C.LENGTH_UNSET.toLong()) {
             remainingTotalBytes = (remainingTotalBytes - nextRead).coerceAtLeast(0L)
-        }
-        if (chunkRemainingBytes > 0L) {
-            chunkRemainingBytes = (chunkRemainingBytes - nextRead).coerceAtLeast(0L)
         }
         return nextRead
     }
@@ -152,23 +194,8 @@ class YoutubeChunkedDataSource(
         closeUpstreamQuietly()
     }
 
-    private fun computeNextChunkLength(): Long {
-        return if (remainingTotalBytes != C.LENGTH_UNSET.toLong()) {
-            min(chunkSizeBytes, remainingTotalBytes)
-        } else {
-            chunkSizeBytes
-        }
-    }
-
-    private fun extractTotalLengthFromHeaders(headers: Map<String, List<String>>): Long {
-        val contentRange = headers.entries.firstOrNull {
-            it.key.equals("Content-Range", ignoreCase = true)
-        }?.value?.firstOrNull() ?: return -1L
-
-        // Format: "bytes 0-2097151/15432100"
-        val slashIdx = contentRange.lastIndexOf('/')
-        if (slashIdx <= 0 || slashIdx >= contentRange.length - 1) return -1L
-        return contentRange.substring(slashIdx + 1).trim().toLongOrNull() ?: -1L
+    private fun computeNextChunkLength(isFirst: Boolean): Long {
+        return computeChunkLength(remainingTotalBytes, isFirst, firstChunkBytes, chunkSizeBytes)
     }
 
     private fun closeUpstreamQuietly() {
@@ -180,10 +207,15 @@ class YoutubeChunkedDataSource(
 
     class Factory(
         private val upstreamFactory: DataSource.Factory,
+        private val firstChunkBytes: Long = FIRST_CHUNK_BYTES,
         private val chunkSizeBytes: Long = DEFAULT_CHUNK_SIZE_BYTES
     ) : DataSource.Factory {
         override fun createDataSource(): DataSource {
-            return YoutubeChunkedDataSource(upstreamFactory.createDataSource(), chunkSizeBytes)
+            return YoutubeChunkedDataSource(
+                upstreamFactory.createDataSource(),
+                firstChunkBytes,
+                chunkSizeBytes
+            )
         }
     }
 }
