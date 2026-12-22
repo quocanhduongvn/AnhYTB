@@ -30,10 +30,12 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ytbmod.app.R
+import com.ytbmod.app.data.AppUpdateState
 import com.ytbmod.app.data.VideoItem
 import com.ytbmod.app.ui.components.VancedVideoCard
 import com.ytbmod.app.ui.components.computeWatchedFraction
@@ -88,6 +91,8 @@ fun HomeScreen(
     videoProgressMap: Map<String, Long>,
     isSearching: Boolean,
     hasSubmittedSearch: Boolean,
+    appUpdateState: AppUpdateState,
+    updateBannerDismissed: Boolean,
     onSelectCategory: (String) -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -95,7 +100,9 @@ fun HomeScreen(
     onSearchQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onRemoveSearchHistory: (String) -> Unit,
-    onOpenVideo: (String) -> Unit
+    onOpenVideo: (String) -> Unit,
+    onTriggerUpdate: () -> Unit,
+    onDismissUpdateBanner: () -> Unit
 ) {
     if (isSearchActive) {
         SearchOverlayScreen(
@@ -210,6 +217,84 @@ fun HomeScreen(
         }
 
         HorizontalDivider(color = VancedColors.Divider, thickness = 0.5.dp)
+
+        // Banner cập nhật trực tiếp trong app (chỉ hiện khi GitHub có bản mới hơn!)
+        if (!updateBannerDismissed && (appUpdateState is AppUpdateState.UpdateAvailable || appUpdateState is AppUpdateState.Downloading || appUpdateState is AppUpdateState.ReadyToInstall)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(VancedColors.Red.copy(alpha = 0.16f))
+                    .clickable(onClick = onTriggerUpdate)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = null,
+                        tint = VancedColors.Red,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        val titleText = when (appUpdateState) {
+                            is AppUpdateState.UpdateAvailable -> "Có bản mới AnhYTB v${appUpdateState.info.versionName}"
+                            is AppUpdateState.Downloading -> "Đang tải AnhYTB v${appUpdateState.info.versionName} (${(appUpdateState.progress * 100).toInt()}%)..."
+                            is AppUpdateState.ReadyToInstall -> "Đã tải xong AnhYTB v${appUpdateState.info.versionName}!"
+                            else -> ""
+                        }
+                        val subText = when (appUpdateState) {
+                            is AppUpdateState.UpdateAvailable -> appUpdateState.info.changelog.ifBlank { "Chạm để cập nhật trực tiếp ngay trong app" }
+                            is AppUpdateState.Downloading -> "Đang tải từ GitHub..."
+                            is AppUpdateState.ReadyToInstall -> "Chạm để mở trình cài đặt ngay"
+                            else -> ""
+                        }
+                        Text(
+                            text = titleText,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = subText,
+                            color = VancedColors.TextSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 2
+                        )
+                    }
+                    if (appUpdateState !is AppUpdateState.Downloading) {
+                        Surface(
+                            color = VancedColors.Red,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.clickable(onClick = onTriggerUpdate)
+                        ) {
+                            Text(
+                                text = if (appUpdateState is AppUpdateState.ReadyToInstall) "Cài ngay" else "Cập nhật",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        IconButton(onClick = onDismissUpdateBanner, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Close, "Ẩn", tint = VancedColors.TextSecondary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                if (appUpdateState is AppUpdateState.Downloading) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { appUpdateState.progress },
+                        modifier = Modifier.fillMaxWidth().height(4.dp),
+                        color = VancedColors.Red,
+                        trackColor = VancedColors.Divider
+                    )
+                }
+            }
+            HorizontalDivider(color = VancedColors.Divider, thickness = 0.5.dp)
+        }
 
         // Feed List
         when {

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ytbmod.app.YtbModApp
+import com.ytbmod.app.data.AppUpdateState
 import com.ytbmod.app.data.ChannelDetails
 import com.ytbmod.app.data.CommentsPage
 import com.ytbmod.app.data.DownloadTaskState
@@ -57,6 +58,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val ytRepo = app.youTubeRepository
     private val localRepo = app.localLibraryRepository
     private val downloadManager = app.offlineDownloadManager
+    val appUpdateManager = app.appUpdateManager
     val playbackManager = PlaybackManager(application)
 
     val settings: StateFlow<UserSettings> = localRepo.settingsFlow
@@ -81,6 +83,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeDownloads: StateFlow<Map<String, DownloadTaskState>> = downloadManager.activeDownloads
+    val appUpdateState: StateFlow<AppUpdateState> = appUpdateManager.state
+    val updateBannerDismissed: StateFlow<Boolean> = appUpdateManager.bannerDismissed
 
     val playbackState: StateFlow<PlaybackUiState> = playbackManager.state
     val sleepTimerState: StateFlow<SleepTimerState> = PlaybackEventBus.sleepTimerState
@@ -213,6 +217,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshCacheSize()
         loadHomeCategory("Dành cho bạn")
+        // Tự kiểm tra ngầm bản cập nhật mới sau 3.5 giây (không làm chậm lúc mở app)
+        viewModelScope.launch {
+            delay(3_500L)
+            appUpdateManager.checkForUpdate(silent = true)
+        }
+    }
+
+    fun checkForUpdateManual() {
+        viewModelScope.launch {
+            when (val st = appUpdateManager.checkForUpdate(silent = false)) {
+                is AppUpdateState.UpdateAvailable -> showSnackbar("Có bản mới AnhYTB v${st.info.versionName}!")
+                is AppUpdateState.UpToDate -> showSnackbar("Bạn đang dùng bản mới nhất (v${st.currentVersion})")
+                is AppUpdateState.Error -> showSnackbar(st.message)
+                else -> Unit
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(activityContext: android.content.Context) {
+        when (val st = appUpdateManager.state.value) {
+            is AppUpdateState.UpdateAvailable -> {
+                showSnackbar("Đang tải bản cập nhật v${st.info.versionName}...")
+                appUpdateManager.startDownloadUpdate(st.info) { apkFile ->
+                    val launched = appUpdateManager.launchApkInstaller(activityContext, apkFile)
+                    if (!launched) {
+                        showSnackbar("Hãy bật \"Cho phép từ nguồn này\" cho AnhYTB rồi bấm \"Cài đặt ngay\"!")
+                    }
+                }
+            }
+            is AppUpdateState.ReadyToInstall -> {
+                val launched = appUpdateManager.launchApkInstaller(activityContext, File(st.apkFilePath))
+                if (!launched) {
+                    showSnackbar("Hãy bật \"Cho phép từ nguồn này\" cho AnhYTB rồi bấm \"Cài đặt ngay\"!")
+                }
+            }
+            else -> checkForUpdateManual()
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        appUpdateManager.cancelDownload()
+        showSnackbar("Đã hủy tải bản cập nhật")
+    }
+
+    fun dismissUpdateBanner() {
+        appUpdateManager.dismissBanner()
     }
 
     private fun currentVideoAsItem(): VideoItem? {

@@ -258,8 +258,11 @@ private fun YtbModRoot(
     val remoteLearningTarget by viewModel.remoteLearningTarget.collectAsState()
     val remoteLastSignal by viewModel.remoteLastSignal.collectAsState()
     val mediaCacheMb by viewModel.mediaCacheMb.collectAsState()
+    val appUpdateState by viewModel.appUpdateState.collectAsState()
+    val updateBannerDismissed by viewModel.updateBannerDismissed.collectAsState()
     val snackbarMessage by viewModel.snackbarMessage.collectAsState()
     val seekToast by viewModel.seekToast.collectAsState()
+    val activityContext = androidx.compose.ui.platform.LocalContext.current
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -487,6 +490,8 @@ private fun YtbModRoot(
                     videoProgressMap = videoProgressMap,
                     isSearching = isSearching,
                     hasSubmittedSearch = hasSubmittedSearch,
+                    appUpdateState = appUpdateState,
+                    updateBannerDismissed = updateBannerDismissed,
                     onSelectCategory = { viewModel.loadHomeCategory(it) },
                     onRefresh = { viewModel.loadHomeCategory(selectedCategory) },
                     onOpenSearch = { viewModel.openSearch() },
@@ -494,7 +499,9 @@ private fun YtbModRoot(
                     onSearchQueryChange = { viewModel.onSearchQueryChange(it) },
                     onSubmitSearch = { viewModel.submitSearch(it) },
                     onRemoveSearchHistory = { viewModel.removeSearchHistory(it) },
-                    onOpenVideo = { viewModel.openVideo(it) }
+                    onOpenVideo = { viewModel.openVideo(it) },
+                    onTriggerUpdate = { viewModel.downloadAndInstallUpdate(activityContext) },
+                    onDismissUpdateBanner = { viewModel.dismissUpdateBanner() }
                 )
 
                 MainTab.SUBSCRIPTIONS -> SubscriptionsScreen(
@@ -533,6 +540,10 @@ private fun YtbModRoot(
                         remoteLearningTarget = remoteLearningTarget,
                         remoteLastSignal = remoteLastSignal,
                         mediaCacheMb = mediaCacheMb,
+                        appUpdateState = appUpdateState,
+                        onCheckForUpdate = { viewModel.checkForUpdateManual() },
+                        onDownloadOrInstallUpdate = { viewModel.downloadAndInstallUpdate(activityContext) },
+                        onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
                         onSetSeekStep = { viewModel.setSeekStepSeconds(it) },
                         onAdjustSeekStep = { viewModel.adjustSeekStep(it) },
                         onSetHeadsetMode = { viewModel.setHeadsetMode(it) },

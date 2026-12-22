@@ -30,9 +30,11 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -50,6 +52,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ytbmod.app.BuildConfig
+import com.ytbmod.app.data.AppUpdateState
 import com.ytbmod.app.data.HeadsetMode
 import com.ytbmod.app.data.UserSettings
 import com.ytbmod.app.player.HeadsetEventLog
@@ -65,6 +69,10 @@ fun SettingsScreen(
     remoteLearningTarget: RemoteLearnTarget,
     remoteLastSignal: String,
     mediaCacheMb: Float,
+    appUpdateState: AppUpdateState,
+    onCheckForUpdate: () -> Unit,
+    onDownloadOrInstallUpdate: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
     onSetSeekStep: (Int) -> Unit,
     onAdjustSeekStep: (Int) -> Unit,
     onSetHeadsetMode: (HeadsetMode) -> Unit,
@@ -119,6 +127,134 @@ fun SettingsScreen(
                         text = "Tối ưu cho tai nghe Bluetooth 1 nút khi tắt màn hình",
                         color = VancedColors.TextSecondary,
                         fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        // 00. In-App Updater (GitHub Auto-Update)
+        item {
+            SettingsCard(title = "Cập nhật AnhYTB trực tiếp trong app") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Default.SystemUpdate,
+                            contentDescription = null,
+                            tint = VancedColors.Red,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME}",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val statusText = when (appUpdateState) {
+                                is AppUpdateState.Idle -> "Bấm kiểm tra để cập nhật thẳng từ GitHub"
+                                is AppUpdateState.Checking -> "Đang kiểm tra phiên bản mới..."
+                                is AppUpdateState.UpToDate -> "Bạn đang dùng phiên bản mới nhất!"
+                                is AppUpdateState.UpdateAvailable -> "Có bản mới v${appUpdateState.info.versionName}!"
+                                is AppUpdateState.Downloading -> {
+                                    val pct = (appUpdateState.progress * 100).roundToInt()
+                                    val dlMb = appUpdateState.downloadedBytes / (1024f * 1024f)
+                                    val totMb = if (appUpdateState.totalBytes > 0) appUpdateState.totalBytes / (1024f * 1024f) else 0f
+                                    if (totMb > 0f) "Đang tải $pct% (%.1f / %.1f MB)...".format(dlMb, totMb)
+                                    else "Đang tải $pct%..."
+                                }
+                                is AppUpdateState.ReadyToInstall -> "Đã tải xong v${appUpdateState.info.versionName} — sẵn sàng cài đè!"
+                                is AppUpdateState.Error -> "Lỗi: ${appUpdateState.message}"
+                            }
+                            Text(
+                                text = statusText,
+                                color = when (appUpdateState) {
+                                    is AppUpdateState.UpdateAvailable, is AppUpdateState.ReadyToInstall -> Color(0xFF4ADE80)
+                                    is AppUpdateState.Error -> Color(0xFFF87171)
+                                    else -> VancedColors.TextSecondary
+                                },
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    when (appUpdateState) {
+                        is AppUpdateState.UpdateAvailable -> {
+                            Surface(
+                                color = VancedColors.Red,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.clickable(onClick = onDownloadOrInstallUpdate)
+                            ) {
+                                Text(
+                                    text = "Cập nhật",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        is AppUpdateState.ReadyToInstall -> {
+                            Surface(
+                                color = Color(0xFF22C55E),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.clickable(onClick = onDownloadOrInstallUpdate)
+                            ) {
+                                Text(
+                                    text = "Cài ngay",
+                                    color = Color.Black,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        is AppUpdateState.Downloading -> {
+                            TextButton(onClick = onCancelUpdateDownload) {
+                                Text("Hủy", color = VancedColors.TextSecondary, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        else -> {
+                            TextButton(
+                                onClick = onCheckForUpdate,
+                                enabled = appUpdateState !is AppUpdateState.Checking
+                            ) {
+                                Text(
+                                    text = if (appUpdateState is AppUpdateState.Checking) "Đang check..." else "Kiểm tra",
+                                    color = VancedColors.Red,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (appUpdateState is AppUpdateState.UpdateAvailable && appUpdateState.info.changelog.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = appUpdateState.info.changelog,
+                        color = VancedColors.TextSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black)
+                            .padding(8.dp)
+                    )
+                }
+
+                if (appUpdateState is AppUpdateState.Downloading) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { appUpdateState.progress },
+                        modifier = Modifier.fillMaxWidth().height(5.dp),
+                        color = VancedColors.Red,
+                        trackColor = VancedColors.Elevated
                     )
                 }
             }

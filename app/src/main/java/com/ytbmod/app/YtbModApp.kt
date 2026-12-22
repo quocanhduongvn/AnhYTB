@@ -1,6 +1,7 @@
 package com.ytbmod.app
 
 import android.app.Application
+import com.ytbmod.app.data.AppUpdateManager
 import com.ytbmod.app.data.LocalLibraryRepository
 import com.ytbmod.app.data.OfflineDownloadManager
 import com.ytbmod.app.data.SponsorBlockRepository
@@ -20,6 +21,9 @@ class YtbModApp : Application() {
     lateinit var offlineDownloadManager: OfflineDownloadManager
         private set
 
+    lateinit var appUpdateManager: AppUpdateManager
+        private set
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -27,6 +31,7 @@ class YtbModApp : Application() {
         localLibraryRepository = LocalLibraryRepository(this)
         sponsorBlockRepository = SponsorBlockRepository()
         offlineDownloadManager = OfflineDownloadManager(this, localLibraryRepository)
+        appUpdateManager = AppUpdateManager(this)
     }
 
     companion object {

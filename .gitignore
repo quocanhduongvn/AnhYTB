@@ -18,7 +18,7 @@ local.properties
 *.keystore
 *.apk
 *.aab
-!releases/AnhYTB-v2.7.1.apk
+!releases/*.apk
 
 # OS files
 .DS_Store
